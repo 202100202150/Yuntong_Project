@@ -20,7 +20,7 @@ export function cameraSourceUrl(device) {
 export function resolveMonitorPython() {
   const root = path.resolve(process.env.YUNTONG_ROOT || path.resolve(import.meta.dirname, '../../../desktop-app'));
   if (process.env.YUNTONG_CAMERA_PYTHON) return path.resolve(root, process.env.YUNTONG_CAMERA_PYTHON);
-  const bundled = path.join(root, 'work', 'gpu-runtime', '.venv', 'Scripts', 'python.exe');
+  const bundled = path.join(root, '..', 'python-gpu', '.venv', 'Scripts', 'python.exe');
   return fs.existsSync(bundled) ? bundled : 'python';
 }
 

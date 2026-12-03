@@ -1,19 +1,22 @@
 <template><section class="live-tile" :class="{selected,paused}" :aria-label="device.code+' '+device.label" @click="$emit('select',device.id)" @dblclick="$emit('fullscreen',device.id)">
-  <header><strong :title="device.label">{{device.code}}</strong><span class="tile-state" :class="{online:hasFreshFrame&&!paused}"><i/>{{stateText}}</span><time>{{frameTime}}</time></header>
-  <div class="tile-picture"><canvas ref="canvas" :aria-label="device.label+'实时视频'"/><div v-if="!hasFrame" class="tile-unavailable"><VideoOff :size="26" :stroke-width="1.3"/><strong>{{device.host?'等待视频连接':'尚未配置相机'}}</strong><span v-if="device.host" :title="device.runtime?.error||''">{{failure||device.runtime?.error||'等待摄像机返回画面'}}</span><button v-if="canConfigure" @click.stop="$emit('configure',device.id)">{{device.host?'检查连接':'配置相机'}}<ChevronRight :size="13"/></button></div><div v-else-if="!hasFreshFrame&&!paused" class="stale-frame"><LoaderCircle :size="21"/><span>视频中断，正在重连</span></div>
+  <header><strong :title="device.label">{{device.code}}</strong><span class="tile-state" :class="{online:hasFreshFrame&&!paused}" aria-label="视频状态"><i/></span><time>{{frameTime}}</time></header>
+  <div class="tile-picture"><canvas ref="canvas" :aria-label="device.label+(videoMode?'视频':'实时视频')"/><div v-if="!hasFrame" class="tile-unavailable"><VideoOff :size="26" :stroke-width="1.3"/><strong>{{videoMode?videoStateText:device.host?'等待视频连接':'尚未配置相机'}}</strong><span v-if="videoMode||device.host" :title="videoMode?source?.error:device.runtime?.error||''">{{videoMode?source?.error||'点击“开始监测”播放视频':failure||device.runtime?.error||'等待摄像机返回画面'}}</span><button v-if="canConfigure&&!videoMode" @click.stop="$emit('configure',device.id)">{{device.host?'检查连接':'配置相机'}}<ChevronRight :size="13"/></button></div><div v-else-if="!hasFreshFrame&&!paused" class="stale-frame"><LoaderCircle :size="21"/><span>{{videoMode?'正在读取视频':'视频中断，正在重连'}}</span></div>
   <div class="tile-controls" @click.stop><span>{{paused?'画面已暂停':sizeText}}</span><button :disabled="!hasFrame||!canSnapshot" :title="!canSnapshot?'当前账号没有抓拍权限':!hasFrame?'等待视频画面':'保存当前帧'" :aria-label="'抓拍 '+device.code" @click="snapshot"><Camera :size="20"/></button><button :disabled="!hasFrame" :title="paused?'恢复实时画面':'暂停画面'" :aria-label="(paused?'恢复 ':'暂停 ')+device.code" @click="paused=!paused"><component :is="paused?Play:Pause" :size="19"/></button><button :aria-label="'全屏 '+device.code" title="全屏视频" @click="$emit('fullscreen',device.id)"><Maximize :size="19"/></button></div></div>
 </section></template>
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref} from 'vue';
 import {VideoOff,Camera,Pause,Play,Maximize,ChevronRight,LoaderCircle} from 'lucide-vue-next';
 import type {MonitorDevice} from '@/types/monitor';
-const props=defineProps<{device:MonitorDevice;selected:boolean;canSnapshot:boolean;canConfigure:boolean}>();
+import type {CameraVideoSource} from '@/types/camera-types';
+const props=defineProps<{device:MonitorDevice;source?:CameraVideoSource;selected:boolean;canSnapshot:boolean;canConfigure:boolean}>();
 const emit=defineEmits<{select:[id:string];fullscreen:[id:string];configure:[id:string];error:[message:string]}>();
 const canvas=ref<HTMLCanvasElement|null>(null),paused=ref(false),hasFrame=ref(false),lastAt=ref(0),now=ref(Date.now()),failure=ref(''),frameTime=ref('—'),frameWidth=ref(0),frameHeight=ref(0);
 let bitmap:ImageBitmap|null=null,observer:ResizeObserver|undefined,timer:ReturnType<typeof setInterval>|undefined;
-const hasFreshFrame=computed(()=>hasFrame.value&&now.value-lastAt.value<4000);
+const videoMode=computed(()=>props.source?.mode==='video');
+const videoStopped=computed(()=>videoMode.value&&props.source?.state!=='playing');
+const videoStateText=computed(()=>props.source?.state==='playing'?'视频播放':props.source?.state==='paused'?'视频已停止':props.source?.state==='ended'?'播放结束':props.source?.state==='error'?'视频读取失败':'视频待播放');
+const hasFreshFrame=computed(()=>hasFrame.value&&(videoStopped.value||now.value-lastAt.value<4000));
 const sizeText=computed(()=>frameWidth.value?frameWidth.value+' × '+frameHeight.value:'');
-const stateText=computed(()=>paused.value?'暂停':hasFreshFrame.value?'实时':props.device.runtime?.state==='error'?'离线':props.device.host?'连接中':'未配置');
 function draw(){const el=canvas.value;if(!el)return;const rect=el.getBoundingClientRect();if(rect.width<1||rect.height<1)return;const dpr=Math.min(devicePixelRatio||1,2);el.width=Math.round(rect.width*dpr);el.height=Math.round(rect.height*dpr);const ctx=el.getContext('2d');if(!ctx)return;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#202834';ctx.fillRect(0,0,rect.width,rect.height);if(bitmap){const factor=Math.min(rect.width/bitmap.width,rect.height/bitmap.height),w=bitmap.width*factor,h=bitmap.height*factor;ctx.drawImage(bitmap,(rect.width-w)/2,(rect.height-h)/2,w,h)}}
 function presentFrame(next:ImageBitmap,receivedAt=Date.now()){if(paused.value){next.close();return}bitmap?.close();bitmap=next;frameWidth.value=next.width;frameHeight.value=next.height;now.value=Date.now();lastAt.value=Number.isFinite(receivedAt)&&receivedAt>1e11?Math.min(receivedAt,now.value):now.value;frameTime.value=new Date(lastAt.value).toLocaleTimeString('zh-CN',{hour12:false});hasFrame.value=true;failure.value='';draw()}
 function clearFrame(){bitmap?.close();bitmap=null;hasFrame.value=false;paused.value=false;lastAt.value=0;frameTime.value='—';draw()}

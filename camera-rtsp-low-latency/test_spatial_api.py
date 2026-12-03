@@ -8,14 +8,20 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
-from camera_bridge import CameraBridgeService, make_handler
+import numpy as np
+
+from camera_bridge import CameraBridgeService, DetectionAnchor, DetectionCoordinator, DroneObject, SpatialUpdate, make_handler
+from camera_low_latency import LatestFrameBuffer
 from spatial_localization import SpatialLocalizer, default_config, validate_config
 
 
 class SpatialApiTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        work = Path(__file__).resolve().parents[1] / 'work' / 'tests'
+        work.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=work)
         self.service = object.__new__(CameraBridgeService)
         self.service._spatial_lock = threading.RLock()
         self.service._spatial_config_path = Path(self.temporary.name) / 'spatial-config.json'
@@ -119,6 +125,86 @@ class SpatialApiTests(unittest.TestCase):
         self.assertEqual(self.request({'config': config}, path=path)[0], HTTPStatus.BAD_REQUEST)
         self.assertEqual(self.service.spatial_config_payload(), saved)
         self.assertEqual(json.loads(self.service._spatial_config_path.read_text(encoding='utf-8')), written)
+
+    def test_imported_extrinsics_change_actual_range_and_survive_reload(self):
+        config = default_config()
+        config['rig']['geometrySource'] = 'extrinsics'
+        config['extrinsics']['enabled'] = True
+        for key, center in [('camera1', [1, 0, 0]), ('camera2', [-1, 0, 0])]:
+            config['extrinsics'][key] = {
+                'rotationCameraToBoard': [[-1, 0, 0], [0, -1, 0], [0, 0, 1]],
+                'translationCameraInBoard': center,
+            }
+            config['cameras'][key]['intrinsics'].update(
+                imageWidth=640, imageHeight=480, fx=600, fy=600, cx=320, cy=240,
+                distortion=[0, 0, 0, 0, 0], source='calibrated:test',
+            )
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        results = {
+            key: SimpleNamespace(sequence=1, received_monotonic=10.0, frame_monotonic=10.0,
+                frame=frame, objects=(DroneObject(key, .8, (u-10, 192.5, u+10, 212.5)),))
+            for key, u in [('camera1', 395.0), ('camera2', 245.0)]
+        }
+        self.assertEqual(self.request({'config': config})[0], HTTPStatus.OK)
+        first = self.service.spatial_payload(results)
+        self.assertEqual(first['state'], 'ready')
+        config['extrinsics']['camera2']['translationCameraInBoard'] = [-3, 0, 0]
+        self.assertEqual(self.request({'config': config})[0], HTTPStatus.OK)
+        second = self.service.spatial_payload(results)
+        self.assertEqual(second['state'], 'ready')
+        self.assertAlmostEqual(second['targets'][0]['rangeMeters'],
+            first['targets'][0]['rangeMeters'] * 2, delta=.001)
+        written = json.loads(self.service._spatial_config_path.read_text(encoding='utf-8'))
+        restored = SpatialLocalizer(written).localize(results['camera1'], results['camera2'])
+        self.assertEqual(restored['targets'], second['targets'])
+        self.assertEqual(restored['cameras'], second['cameras'])
+
+    def test_apply_clears_old_localization_and_cross_view_recovery_state(self):
+        detector = DetectionCoordinator(
+            {key: LatestFrameBuffer() for key in ('camera1', 'camera2')}, SimpleNamespace(),
+        )
+        detector.request_start()
+        detector._labels = {('camera1', 'old'): 'drone1'}
+        detector._recovery_anchors['camera1'] = DetectionAnchor(1, 10.0, (1, 1, 5, 5))
+        detector._stereo_region_cursor['camera1'] = 3
+        self.service.detection = detector
+        self.service._spatial_update = SpatialUpdate(detector.generation(), {'targets': ['old']})
+        self.service._spatial_cache = {'targets': ['old']}
+        self.service._spatial_cache_key = 'old'
+        config = self.service.spatial_config_payload()['config']
+        config['rig']['baselineMeters'] = 2
+        self.assertEqual(self.request({'config': config})[0], HTTPStatus.OK)
+        self.assertIsNone(self.service._spatial_update)
+        self.assertIsNone(self.service._spatial_cache)
+        self.assertIsNone(self.service._spatial_cache_key)
+        self.assertFalse(detector._labels)
+        self.assertFalse(detector._recovery_anchors)
+        self.assertEqual(detector._stereo_region_cursor, {'camera1': 0, 'camera2': 0})
+        self.assertEqual(detector._spatial_config['rig']['baselineMeters'], 2)
+
+    def test_inflight_old_calculation_cannot_return_old_coordinates_after_apply(self):
+        started, release = threading.Event(), threading.Event()
+        old_payload = {'state': 'ready', 'targets': [{'rangeMeters': 999}], 'diagnostics': {}}
+        def slow_localize(_left, _right):
+            started.set()
+            self.assertTrue(release.wait(2))
+            return old_payload
+        self.service._spatial_localizer = SimpleNamespace(stream_order=None, localize=slow_localize)
+        received = []
+        worker = threading.Thread(target=lambda: received.append(
+            self.service.spatial_payload({'camera1': None, 'camera2': None})))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(2))
+            config = self.service.spatial_config_payload()['config']
+            config['rig']['baselineMeters'] = 2
+            self.assertEqual(self.request({'config': config})[0], HTTPStatus.OK)
+        finally:
+            release.set()
+            worker.join(2)
+        self.assertEqual(received[0]['targets'], [])
+        self.assertIs(received[0], self.service._spatial_idle)
+        self.assertIsNone(self.service._spatial_cache)
 
 
 if __name__ == '__main__':

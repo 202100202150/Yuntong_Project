@@ -6,6 +6,16 @@ import { normalizeStatus } from '../src/normalize/status.mjs';
 const target = { id: 'drone1', class: 'drone', camera1Id: 'track-1', camera2Id: 'track-2', x: -1.2, y: 1.7, z: 4,
   rangeMeters: Math.hypot(1.2, 1.7, 4), keypointCount: 1, reprojectionErrorPx: 0.4, frameSkewMs: 20, quality: 'calibrated' };
 
+test('display-time compensation stays separate from measured XYZ across normalization', () => {
+  const result = normalizeSpatial({ state: 'ready', targets: [{ ...target, trackingState: 'measured',
+    displayPosition: { x: 2, y: 3, z: 5 }, displayCompensated: true, measurementAgeMs: 140 }] }).targets[0];
+  assert.equal(result.x, target.x);
+  assert.equal(result.rangeMeters, target.rangeMeters);
+  assert.deepEqual(result.displayPosition, { x: 2, y: 3, z: 5 });
+  assert.equal(result.displayCompensated, true);
+  assert.equal(result.measurementAgeMs, 140);
+});
+
 test('no calibration or service error cannot create metric targets', () => {
   assert.equal(normalizeSpatial(null).targets.length, 0);
   assert.equal(normalizeSpatial({ state: 'uncalibrated', targets: [target] }).targets.length, 0);

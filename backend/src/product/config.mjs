@@ -8,24 +8,26 @@ import express, { Router } from 'express';
 import { parse as parseEnv } from 'dotenv';
 import { asyncRoute, fault, requiredText } from './database.mjs';
 import { permission, readSiteName } from './auth.mjs';
+import { stereoPreview } from '../sidecar/client.mjs';
 const run=promisify(execFile);
 export function createConfiguration(store,bridge) {
  const project=path.resolve(process.env.YUNTONG_CAMERA_PROJECT_DIR||path.resolve(import.meta.dirname,'../../../camera-rtsp-low-latency'));
  let env={...process.env};
  const envFile=path.join(project,'.env');if(fs.existsSync(envFile))env={...parseEnv(fs.readFileSync(envFile)),...process.env};
  const ids=['camera1','camera2'];
- const deviceDefaults=()=>ids.map((id,i)=>{const prefix='CAMERA'+(i+1);return {id,label:env[prefix+'_LABEL']|| (i?'C2 图书馆楼顶':'C1 教学楼A楼顶'),host:env[prefix+'_IP']||'',port:Number(env[prefix+'_RTSP_PORT']||env.CAMERA_RTSP_PORT||554),username:env[prefix+'_USERNAME']||env.CAMERA_USERNAME||'admin',password:env[prefix+'_PASSWORD']||env.CAMERA_PASSWORD||'',channel:Number(env[prefix+'_CHANNEL']||env.CAMERA_CHANNEL||1),stream:env.CAMERA_STREAM||'main'};});
+ let videoInput={mode:'live',videos:{}};
+ const deviceDefaults=()=>ids.map((id,i)=>{const prefix='CAMERA'+(i+1);return {id,label:env[prefix+'_LABEL']|| (i?'Camera2 图书馆楼顶':'Camera1 教学楼A楼顶'),host:env[prefix+'_IP']||'',port:Number(env[prefix+'_RTSP_PORT']||env.CAMERA_RTSP_PORT||554),username:env[prefix+'_USERNAME']||env.CAMERA_USERNAME||'admin',password:env[prefix+'_PASSWORD']||env.CAMERA_PASSWORD||'',channel:Number(env[prefix+'_CHANNEL']||env.CAMERA_CHANNEL||1),stream:env.CAMERA_STREAM||'main'};});
  const devices=()=>store.get('devices',deviceDefaults());
  const softwareRoot=env.YUNTONG_ROOT||path.resolve(import.meta.dirname,'../../../desktop-app');
  const defaultModel=path.resolve(softwareRoot,env.YUNTONG_DRONE_MODEL||'models/drone.onnx');
- const modelDefaults={threshold:0.15,detectionFps:12.5,holdSeconds:0.45,modelPath:defaultModel};
+ const modelDefaults={threshold:0.15,detectionFps:12.5,holdSeconds:1.2,modelPath:defaultModel};
  const model=()=>store.get('model',modelDefaults);
  const settings=()=>({siteName:readSiteName(store)});
  const modelDir=path.join(store.directory,'models');fs.mkdirSync(modelDir,{recursive:true});
  const spatialFile=path.join(store.directory,'spatial-config.json');
- const legacySpatial=path.join(project,'spatial-config.json');
- if(!fs.existsSync(spatialFile)&&fs.existsSync(legacySpatial))fs.copyFileSync(legacySpatial,spatialFile,fs.constants.COPYFILE_EXCL);
- const roots=()=>ids.map((id,i)=>path.resolve(project,env['CAMERA'+(i+1)+'_OUTPUT_DIR']||env['CAMERA'+(i+1)+'_RECORD_DIR']||env.CAMERA_RECORD_DIR||path.join(store.directory,'recordings',id)));
+ const bundledSpatial=path.join(project,'spatial-config.json');
+ if(!fs.existsSync(spatialFile)&&fs.existsSync(bundledSpatial))fs.copyFileSync(bundledSpatial,spatialFile,fs.constants.COPYFILE_EXCL);
+ const roots=()=>ids.map(id=>path.join(store.directory,'recordings',id));
  function runtimeOptions() {
   const childEnv={...env};devices().forEach((device,i)=>{
    const prefix='CAMERA'+(i+1);Object.assign(childEnv,{[prefix+'_IP']:device.host,[prefix+'_LABEL']:device.label,[prefix+'_RTSP_PORT']:String(device.port),[prefix+'_USERNAME']:device.username,[prefix+'_PASSWORD']:device.password,[prefix+'_CHANNEL']:String(device.channel),[prefix+'_OUTPUT_DIR']:roots()[i],[prefix+'_RTSP_PATH']:device.path||'/Streaming/Channels/'+device.channel+(device.stream==='sub'?'02':'01')});
@@ -33,6 +35,8 @@ export function createConfiguration(store,bridge) {
   childEnv.CAMERA_MODEL_THRESHOLD=String(model().threshold);
   childEnv.CAMERA_HOLD_SECONDS=String(model().holdSeconds);
   childEnv.CAMERA_SPATIAL_CONFIG=path.join(store.directory,'spatial-config.json');
+  childEnv.CAMERA_INPUT_MODE=videoInput.mode;
+  for(const id of ids)childEnv[id.toUpperCase()+'_VIDEO_FILE']=videoInput.videos[id]||'';
   return {env:childEnv,detectionFps:model().detectionFps,modelPath:model().modelPath};
  }
  async function apply() {
@@ -50,7 +54,7 @@ export function createConfiguration(store,bridge) {
  const rawVersions=()=>{const list=store.get('models',[]);if(fs.existsSync(defaultModel)&&!list.some(x=>x.id==='installed'))list.unshift({id:'installed',name:path.basename(defaultModel),path:defaultModel,bytes:fs.statSync(defaultModel).size});return list;};
  const publicDevices=()=>devices().map(({password,...item})=>({...item,passwordConfigured:Boolean(password)}));
  const router=Router();
- router.get('/devices',permission('monitor'),(_req,res)=>res.json({devices:publicDevices(),config:{previewWidth:768,previewHeight:432,previewFps:30,detectionFps:model().detectionFps},camera1Ip:devices()[0].host,camera2Ip:devices()[1].host}));
+ router.get('/devices',permission('monitor'),(_req,res)=>res.json({devices:publicDevices(),config:{previewWidth:stereoPreview.width,previewHeight:stereoPreview.height,previewFps:stereoPreview.maxFps,detectionFps:model().detectionFps},camera1Ip:devices()[0].host,camera2Ip:devices()[1].host}));
  router.patch('/devices/:id',permission('devices'),asyncRoute(async(req,res)=>{
   if(!ids.includes(req.params.id))throw fault(404,'设备不存在');const list=devices();const i=ids.indexOf(req.params.id),old=list[i],body=req.body||{};
   const next={...old,label:requiredText(body.label??old.label,'设备名称'),host:requiredText(body.host??old.host,'主机地址',253),username:requiredText(body.username??old.username,'用户名',80),port:Number(body.port??old.port),channel:Number(body.channel??old.channel),stream:body.stream??old.stream};
@@ -93,5 +97,6 @@ export function createConfiguration(store,bridge) {
   const siteName=requiredText(body.siteName,'站点名称');
   store.set('general',{...store.get('general',{}),siteName});store.audit(req.user.username,'更新系统设置');res.json({settings:settings()});
  }catch(error){next(error);}});
- return {router,devices,model,settings,roots,apply,versions,project,runtimeOptions};
+ return {router,devices,model,settings,roots,apply,versions,project,runtimeOptions,
+  videoInput:()=>structuredClone(videoInput),setVideoInput:value=>{videoInput=structuredClone(value);}};
 }

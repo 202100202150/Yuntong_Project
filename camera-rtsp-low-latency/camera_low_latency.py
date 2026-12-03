@@ -129,6 +129,7 @@ class LatestFrameBuffer:
         self._condition = threading.Condition()
         self._packets: deque[FramePacket] = deque(maxlen=history_size)
         self._sequence = 0
+        self._cleared_through = 0
         self._consumed_sequence = 0
         self._overwritten = 0
 
@@ -180,10 +181,16 @@ class LatestFrameBuffer:
         with self._condition:
             return tuple(packet for packet in self._packets if packet.sequence > after_sequence)
 
+    def stream_snapshots(self) -> tuple[tuple[FramePacket, ...], int]:
+        """Return retained packets and the last disconnected stream's final sequence."""
+        with self._condition:
+            return tuple(self._packets), self._cleared_through
+
     def clear(self) -> None:
         """Drop frames from a disconnected stream, keeping sequence numbers monotonic."""
         with self._condition:
             self._packets.clear()
+            self._cleared_through = self._sequence
             self._condition.notify_all()
 
     def wait_for_new_snapshot(self, last_sequence: int, timeout: float) -> FramePacket | None:
@@ -1226,8 +1233,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="first physical channel number; --channel remains as a backward-compatible alias",
     )
     parser.add_argument("--camera2-channel", type=int, default=env_int("CAMERA2_CHANNEL", shared_channel))
-    parser.add_argument("--camera1-label", default=os.getenv("CAMERA1_LABEL", "Camera 1"))
-    parser.add_argument("--camera2-label", default=os.getenv("CAMERA2_LABEL", "Camera 2"))
+    parser.add_argument("--camera1-label", default=os.getenv("CAMERA1_LABEL", "Camera1"))
+    parser.add_argument("--camera2-label", default=os.getenv("CAMERA2_LABEL", "Camera2"))
     parser.add_argument(
         "--stream",
         choices=tuple(STREAM_INDEX),
@@ -1491,9 +1498,9 @@ def main() -> int:
     camera1_password = os.getenv("CAMERA1_PASSWORD") or shared_password
     camera2_password = os.getenv("CAMERA2_PASSWORD") or shared_password
     if not camera1_password:
-        camera1_password = getpass.getpass("Camera 1 password: ")
+        camera1_password = getpass.getpass("Camera1 password: ")
     if not camera2_password:
-        camera2_password = getpass.getpass("Camera 2 password: ")
+        camera2_password = getpass.getpass("Camera2 password: ")
 
     sources, outputs = build_sources_and_outputs(args, camera1_password, camera2_password)
     for source in sources:

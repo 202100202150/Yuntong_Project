@@ -22,6 +22,52 @@ def aprilgrid_detection_available() -> bool:
     return aruco is not None and hasattr(aruco, "ArucoDetector")
 
 
+def _tag_border_contrast(gray: np.ndarray, quad: np.ndarray, border_bits: int) -> float:
+    """Verify the outer black/white boundary, not a decodable inner contour."""
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32)
+    delta = 0.35 / (6 + 2 * border_bits)
+    along = np.linspace(0.2, 0.8, 13)
+    def samples(offset: float) -> np.ndarray:
+        return np.concatenate((
+            np.column_stack((along, np.full_like(along, offset))),
+            np.column_stack((np.full_like(along, 1 - offset), along)),
+            np.column_stack((along, np.full_like(along, 1 - offset))),
+            np.column_stack((np.full_like(along, offset), along)),
+        ))
+    inside, outside = samples(delta), samples(-delta)
+    transform = cv2.getPerspectiveTransform(square, np.asarray(quad, np.float32))
+    pixels = cv2.perspectiveTransform(
+        np.concatenate((inside, outside)).astype(np.float32).reshape(-1, 1, 2), transform,
+    ).reshape(-1, 2)
+    values = cv2.remap(gray, pixels[:, 0].reshape(-1, 1), pixels[:, 1].reshape(-1, 1),
+                       cv2.INTER_LINEAR).ravel().astype(float)
+    return float(np.median(values[len(inside):] - values[:len(inside)]))
+
+
+def _refine_tag_outer_corners(gray: np.ndarray, quad: np.ndarray, border_bits: int) -> np.ndarray:
+    """Refine accepted contours on original pixels with a bounded cell-size window."""
+    original = np.asarray(quad, np.float32).reshape(4, 2)
+    lengths = np.linalg.norm(np.roll(original, -1, axis=0) - original, axis=1)
+    radius = int(np.clip(np.ceil(np.min(lengths) / (6 + 2 * border_bits)), 1, 12))
+    height, width = gray.shape[:2]
+    if (np.any(original < radius + 1)
+            or np.any(original >= np.array([width, height]) - radius - 1)):
+        return original
+    candidate = cv2.cornerSubPix(
+        gray, original.copy().reshape(4, 1, 2), (radius, radius), (-1, -1),
+        (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 40, 0.001),
+    ).reshape(4, 2)
+    ratios = np.linalg.norm(np.roll(candidate, -1, axis=0) - candidate, axis=1) / lengths
+    if (not np.isfinite(candidate).all()
+            or np.max(np.linalg.norm(candidate - original, axis=1)) > 1.25 * radius
+            or np.min(ratios) < 0.8 or np.max(ratios) > 1.25
+            or not cv2.isContourConvex(candidate)
+            or cv2.contourArea(original, oriented=True) * cv2.contourArea(candidate, oriented=True) <= 0
+            or _tag_border_contrast(gray, candidate, border_bits) < 20):
+        return original
+    return candidate
+
+
 class AprilGridBoard:
     def __init__(self, config: dict[str, Any]):
         if not isinstance(config, dict) or config.get("version") != 1 or config.get("boardType") != "aprilgrid":
@@ -51,7 +97,7 @@ class AprilGridBoard:
         if not 4 <= config["minCommonTags"] <= len(ids):
             raise ValueError("minCommonTags must be between 4 and the board tag count")
         self._cells = {marker: (row, column) for row, line in enumerate(layout) for column, marker in enumerate(line)}
-        self._detector = None
+        self._detectors: dict[int, Any] = {}
 
     def metadata(self) -> dict[str, Any]:
         result = deepcopy(self.config)
@@ -76,30 +122,47 @@ class AprilGridBoard:
 
     def detect(self, image: np.ndarray) -> dict[int, np.ndarray]:
         if not aprilgrid_detection_available():
-            raise ValueError("this OpenCV lacks aruco/AprilTag detection; use E:\\python\\python.exe without replacing the CUDA environment")
-        if self._detector is None:
-            parameters = cv2.aruco.DetectorParameters()
-            parameters.markerBorderBits = self.config["markerBorderBits"]
-            parameters.adaptiveThreshWinSizeMax = 73
-            parameters.adaptiveThreshWinSizeStep = 4
-            parameters.minMarkerPerimeterRate = 0.01
-            parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-            parameters.cornerRefinementWinSize = 3
-            dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
-            self._detector = cv2.aruco.ArucoDetector(dictionary, parameters)
-        # Work at native image resolution: exported corners index raw pixels.
-        corners, identifiers, _rejected = self._detector.detectMarkers(image)
-        result: dict[int, np.ndarray] = {}
-        if identifiers is None:
-            return result
-        for marker, points in zip(identifiers.reshape(-1), corners):
-            marker = int(marker)
-            if marker not in self._cells:
-                continue
-            if marker in result:
-                raise ValueError(f"duplicate board tag ID {marker} in one image; use one board")
-            result[marker] = np.asarray(points, np.float32).reshape(4, 2).copy()
-        return result
+            raise ValueError("the application's bundled OpenCV runtime lacks aruco/AprilTag detection")
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        border_bits = self.config["markerBorderBits"]
+        merged: list[tuple[int, np.ndarray, float]] = []
+        # Backlit streams need stronger adaptive thresholds. Every pass uses
+        # native pixels; image scaling must never change fitted tag geometry.
+        for stage, thresholds in enumerate(((7, 21), (30, 40))):
+            if stage and len(merged) >= 12:
+                break
+            for threshold in thresholds:
+                if threshold not in self._detectors:
+                    parameters = cv2.aruco.DetectorParameters()
+                    parameters.markerBorderBits = border_bits
+                    parameters.adaptiveThreshWinSizeMax = 53
+                    parameters.adaptiveThreshConstant = threshold
+                    parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+                    parameters.cornerRefinementWinSize = 5
+                    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+                    self._detectors[threshold] = cv2.aruco.ArucoDetector(dictionary, parameters)
+                corners, identifiers, _rejected = self._detectors[threshold].detectMarkers(gray)
+                if identifiers is None:
+                    continue
+                for marker, points in zip(identifiers.reshape(-1), corners):
+                    marker = int(marker)
+                    if marker not in self._cells:
+                        continue
+                    quad = np.asarray(points, np.float32).reshape(4, 2)
+                    contrast = _tag_border_contrast(gray, quad, border_bits)
+                    if contrast < 20:
+                        continue
+                    edge = np.linalg.norm(np.roll(quad, -1, axis=0) - quad, axis=1).mean()
+                    same = next((i for i, (tag, previous, _) in enumerate(merged)
+                                 if tag == marker and np.linalg.norm(previous.mean(axis=0) - quad.mean(axis=0)) < 0.25 * edge), None)
+                    if same is None:
+                        if any(tag == marker for tag, _, _ in merged):
+                            raise ValueError(f"duplicate board tag ID {marker} in one image; use one board")
+                        merged.append((marker, quad.copy(), contrast))
+                    elif contrast > merged[same][2]:
+                        merged[same] = (marker, quad.copy(), contrast)
+        return {tag: _refine_tag_outer_corners(gray, quad, border_bits)
+                for tag, quad, _ in merged}
 
     def pair_observations(self, left: dict[int, np.ndarray], right: dict[int, np.ndarray],
                           min_common_tags: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:

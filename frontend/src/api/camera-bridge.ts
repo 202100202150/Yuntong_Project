@@ -7,22 +7,34 @@ import type {
   SnapshotResult,
   RecordingToggleResult,
   SpatialConfig,
+  SpatialConfigResponse,
+  CameraVideoSource,
 } from '@/types/camera-types';
 
 const previewBase = (import.meta.env.VITE_API_BASE as string) || '/api';
 
 export const cameraBridge = {
-  async getSpatialConfig(): Promise<{ config: SpatialConfig }> {
+  async getVideoSource(): Promise<{ source: CameraVideoSource }> {
+    const { data } = await http.get('/monitor/video-source');
+    return data;
+  },
+
+  async setVideoSource(input: { mode: 'live' } | { mode: 'video'; videos: Record<CameraId, string> }): Promise<{ source: CameraVideoSource; applied: boolean }> {
+    const { data } = await http.put('/monitor/video-source', input, { timeout: 45_000 });
+    return data;
+  },
+
+  async getSpatialConfig(): Promise<SpatialConfigResponse> {
     const { data } = await http.get('/spatial/config');
     return data;
   },
 
-  async deriveSpatialConfig(config: SpatialConfig): Promise<{ config: SpatialConfig }> {
+  async deriveSpatialConfig(config: SpatialConfig): Promise<SpatialConfigResponse> {
     const { data } = await http.post('/spatial/config/derive', { config });
     return data;
   },
 
-  async saveSpatialConfig(config: SpatialConfig): Promise<{ config: SpatialConfig }> {
+  async saveSpatialConfig(config: SpatialConfig): Promise<SpatialConfigResponse> {
     const { data } = await http.post('/spatial/config', { config });
     return data;
   },

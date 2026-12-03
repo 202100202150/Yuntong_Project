@@ -57,8 +57,10 @@ from camera_low_latency import (
 )
 from drone_tracking import DronePositionTracker
 from spatial_localization import (
-    SpatialLocalizer, default_config, derive_extrinsic_config, spatial_frame_skew_seconds, validate_config,
+    SpatialLocalizer, calibration_ready, default_config, derive_extrinsic_config, spatial_frame_skew_seconds, validate_config,
 )
+from stereo_detection_recovery import filter_stereo_candidates, regions_for_reference
+from stereo_video_playback import StereoVideoPlayback
 from tensorrt_drone_detector import TensorRTDroneDetector
 
 LOG = logging.getLogger("camera-bridge")
@@ -71,6 +73,8 @@ ACTIVE_RECORDING_STATES = frozenset({"armed", "starting", "recording", "stopping
 # Software pairing uses receiver time corrected for measured RTSP backlog.
 PREVIEW_PAIR_MAX_SKEW = 0.080
 PREVIEW_PAIR_MAX_AGE = 0.300
+LOCAL_RECOVERY_MAX_AGE = 0.45
+STEREO_RECOVERY_REFERENCE_MAX_SKEW = 0.2
 SPATIAL_UPDATE_INTERVAL = 0.08
 
 
@@ -170,6 +174,21 @@ class DetectionResult:
     objects: tuple[DroneObject, ...]
     frame_monotonic: float | None = None
     pair_id: tuple[int, int] | None = None
+    packet: FramePacket | None = None
+    generation: int = 0
+
+
+@dataclass(frozen=True)
+class DetectionAnchor:
+    sequence: int
+    frame_time: float
+    bbox: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class PendingDetectionPair:
+    sequences: tuple[int, int]
+    oldest_frame_at: float
 
 
 class DroneDetector(Protocol):
@@ -279,6 +298,7 @@ class DetectionCoordinator(threading.Thread):
             per_camera_fps: float = 4.0,
             result_ttl: float = 0.6,
             max_frame_skew: float = 0.040,
+            spatial_config: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(name="drone-detection", daemon=True)
         self.frames = frames
@@ -308,7 +328,12 @@ class DetectionCoordinator(threading.Thread):
         self._trackers = {key: DroneImageTracker() for key in CAMERA_KEYS}
         self._labels: dict[tuple[str, str], str] = {}
         self._pending_view: tuple[str, FramePacket, tuple[int, int]] | None = None
+        self._pending_pair: PendingDetectionPair | None = None
         self._next_camera = 0
+        self._recovery_anchors: dict[str, DetectionAnchor] = {}
+        self._recover_near = getattr(detector, "recover_near", None)
+        self._spatial_config = validate_config(spatial_config) if spatial_config is not None else None
+        self._stereo_region_cursor = {key: 0 for key in CAMERA_KEYS}
 
     def request_start(self) -> dict[str, Any]:
         with self._condition:
@@ -317,10 +342,13 @@ class DetectionCoordinator(threading.Thread):
             self._generation += 1
             self._running = True
             self._error = ""
+            self._recovery_anchors.clear()
+            self._stereo_region_cursor = {key: 0 for key in CAMERA_KEYS}
             self._results = {key: None for key in CAMERA_KEYS}
             self._result_history = {key: deque(maxlen=2) for key in CAMERA_KEYS}
             self._labels.clear()
             self._pending_view = None
+            self._pending_pair = None
             self._last_sequences = {key: 0 for key in CAMERA_KEYS}
             self._last_started = {key: 0.0 for key in CAMERA_KEYS}
             self._completed_times = {key: deque() for key in CAMERA_KEYS}
@@ -340,6 +368,7 @@ class DetectionCoordinator(threading.Thread):
             self._result_history = {key: deque(maxlen=2) for key in CAMERA_KEYS}
             self._labels.clear()
             self._pending_view = None
+            self._pending_pair = None
             self._condition.notify_all()
             return self._state_locked()
 
@@ -400,14 +429,21 @@ class DetectionCoordinator(threading.Thread):
 
     def preview_detections(self) -> dict[str, dict[int, DetectionResult]]:
         """Return completed results indexed by their original frame sequences."""
+        return self.preview_detection_state()[0]
+
+    def preview_detection_state(
+            self,
+    ) -> tuple[dict[str, dict[int, DetectionResult]], PendingDetectionPair | None]:
+        """Snapshot results and the pair that is still being analyzed together."""
         with self._condition:
-            return {
+            results = {
                 key: {
                     result.sequence: self._label_result_locked(key, result)
                     for result in self._result_history[key]
                 } if self._running else {}
                 for key in CAMERA_KEYS
             }
+            return results, self._pending_pair if self._running else None
 
     def _label_result_locked(self, camera_key: str, result: DetectionResult) -> DetectionResult:
         if not result.objects:
@@ -426,6 +462,18 @@ class DetectionCoordinator(threading.Thread):
         with self._condition:
             self.max_frame_skew = maximum
             self._pending_view = None
+            self._pending_pair = None
+            self._labels.clear()
+
+    def set_spatial_config(self, config: dict[str, Any]) -> None:
+        normalized = validate_config(config)
+        with self._condition:
+            self._spatial_config = normalized
+            self.max_frame_skew = spatial_frame_skew_seconds(normalized)
+            self._stereo_region_cursor = {key: 0 for key in CAMERA_KEYS}
+            self._recovery_anchors.clear()
+            self._pending_view = None
+            self._pending_pair = None
             self._labels.clear()
 
     def publish_spatial_labels(self, generation: int, targets: list[dict[str, Any]]) -> None:
@@ -490,9 +538,10 @@ class DetectionCoordinator(threading.Thread):
             )
             pair = _pick_preview_pair(left, right, now, max_skew=self.max_frame_skew)
             if pair is not None:
-                first, second, _, _ = pair
+                first, second, _, oldest = pair
                 pair_id = (first.sequence, second.sequence)
                 self._pending_view = ("camera2", second, pair_id)
+                self._pending_pair = PendingDetectionPair(pair_id, oldest)
                 # Both views share one sampling interval, even though their
                 # inference calls run consecutively on the detector.
                 self._last_started.update(camera1=now, camera2=now)
@@ -517,6 +566,76 @@ class DetectionCoordinator(threading.Thread):
             self._last_sequences[key] = packet.sequence
             return key, packet, self._generation, None
         return None
+
+    def _recovery_bbox(
+            self, camera_key: str, packet: FramePacket, generation: int,
+    ) -> tuple[float, float, float, float] | None:
+        with self._condition:
+            if not self._running or generation != self._generation:
+                return None
+            anchor = self._recovery_anchors.get(camera_key)
+            if anchor is None or not 0 < _preview_frame_time(packet) - anchor.frame_time <= LOCAL_RECOVERY_MAX_AGE:
+                return None
+            _, cleared_through = self.frames[camera_key].stream_snapshots()
+            return anchor.bbox if cleared_through < anchor.sequence < packet.sequence else None
+
+    def _recover_with_stereo(
+            self, camera_key: str, packet: FramePacket, generation: int,
+    ) -> list[tuple[tuple[float, float, float, float], float]]:
+        """Try one current-frame crop along a fresh other-view detection's ray."""
+        other_key = CAMERA_KEYS[1 - CAMERA_KEYS.index(camera_key)]
+        with self._condition:
+            config = self._spatial_config
+            reference = self._results[other_key]
+            if (
+                    not self._running or generation != self._generation
+                    or config is None or not calibration_ready(config)
+                    or reference is None or reference.generation != generation
+                    or not reference.objects
+                    or time.monotonic() - reference.completed_monotonic > self.result_ttl
+            ):
+                return []
+            reference_time = (
+                reference.frame_monotonic if reference.frame_monotonic is not None
+                else reference.received_monotonic
+            )
+            if abs(_preview_frame_time(packet) - reference_time) > STEREO_RECOVERY_REFERENCE_MAX_SKEW + 1e-9:
+                return []
+            _, own_cleared = self.frames[camera_key].stream_snapshots()
+            _, other_cleared = self.frames[other_key].stream_snapshots()
+            if packet.sequence <= own_cleared or reference.sequence <= other_cleared:
+                return []
+            sizes = {
+                camera_key: (packet.image.shape[1], packet.image.shape[0]),
+                other_key: (reference.frame.shape[1], reference.frame.shape[0]),
+            }
+            reference_boxes = [item.bbox for item in sorted(
+                reference.objects, key=lambda item: item.confidence, reverse=True,
+            )]
+            regions = regions_for_reference(config, camera_key, reference_boxes[0], sizes)
+            if not regions:
+                return []
+            region = regions[self._stereo_region_cursor[camera_key] % len(regions)]
+            self._stereo_region_cursor[camera_key] += 1
+
+        x, y, width, height = region
+        crop = packet.image[y:y + height, x:x + width]
+        candidates = [
+            ((x1 + x, y1 + y, x2 + x, y2 + y), score)
+            for (x1, y1, x2, y2), score in self.detector.detect(crop)
+            if min(x1, y1, width - x2, height - y2) >= 4
+        ]
+        accepted = filter_stereo_candidates(candidates, reference_boxes, camera_key, config, sizes)
+        with self._condition:
+            _, own_cleared = self.frames[camera_key].stream_snapshots()
+            _, other_cleared = self.frames[other_key].stream_snapshots()
+            if (
+                    not self._running or generation != self._generation
+                    or self._spatial_config is not config
+                    or packet.sequence <= own_cleared or reference.sequence <= other_cleared
+            ):
+                return []
+        return accepted
 
     def run(self) -> None:
         while True:
@@ -551,6 +670,21 @@ class DetectionCoordinator(threading.Thread):
             inference_started = time.perf_counter()
             try:
                 detections = self.detector.detect(frame)
+                # A local retry cannot renew its own anchor. A new full-frame
+                # or geometry-confirmed cross-view hit may seed a short retry.
+                whole_frame_hit = bool(detections)
+                local_retry_attempted = False
+                if not whole_frame_hit and callable(self._recover_near):
+                    anchor = self._recovery_bbox(camera_key, packet, generation)
+                    if anchor is not None:
+                        local_retry_attempted = True
+                        detections = self._recover_near(frame, anchor)
+                stereo_hit = False
+                # Spend at most one extra inference on this frame. Prefer the
+                # established local anchor; otherwise use cross-view guidance.
+                if not detections and not local_retry_attempted:
+                    detections = self._recover_with_stereo(camera_key, packet, generation)
+                    stereo_hit = bool(detections)
             except Exception as exc:
                 import traceback
                 traceback.print_exc()  # 👈 强行打印
@@ -563,6 +697,11 @@ class DetectionCoordinator(threading.Thread):
             inference_ms = (time.perf_counter() - inference_started) * 1000.0
             with self._condition:
                 if self._running and generation == self._generation:
+                    if whole_frame_hit or stereo_hit:
+                        bbox, _ = max(detections, key=lambda observation: observation[1])
+                        self._recovery_anchors[camera_key] = DetectionAnchor(
+                            packet.sequence, _preview_frame_time(packet), bbox,
+                        )
                     previous = self._results[camera_key]
                     if (
                             previous is not None
@@ -578,9 +717,14 @@ class DetectionCoordinator(threading.Thread):
                         objects=objects,
                         frame_monotonic=_preview_frame_time(packet),
                         pair_id=pair_id,
+                        packet=packet,
+                        generation=generation,
                     )
                     self._results[camera_key] = result
                     self._result_history[camera_key].append(result)
+                    if (camera_key == "camera2" and self._pending_pair is not None
+                            and self._pending_pair.sequences == pair_id):
+                        self._pending_pair = None
                     self._last_inference_ms[camera_key] = inference_ms
                     completed = self._completed_times[camera_key]
                     completed.append(completed_at)
@@ -952,7 +1096,7 @@ class BridgeCameraRuntime:
     status: StatusStore
     recorder: PacketRecorder
     snapshots: SnapshotWriter
-    worker: StreamWorker
+    worker: StreamWorker | None
 
 
 @dataclass(frozen=True)
@@ -979,6 +1123,17 @@ def _preview_frame_time(packet: FramePacket) -> float:
     return packet.received_monotonic - max(0.0, packet.pts_backlog_seconds or 0.0)
 
 
+def _with_detected_packets(
+        raw: tuple[FramePacket, ...], cleared_through: int, results: dict[int, DetectionResult],
+) -> tuple[FramePacket, ...]:
+    # A frame can leave the raw ring before both inference calls finish.
+    packets = {packet.sequence: packet for packet in raw}
+    for result in results.values():
+        if result.packet is not None and result.sequence > cleared_through:
+            packets.setdefault(result.sequence, result.packet)
+    return tuple(packets.values())
+
+
 def _pick_preview_pair(
         frames1: tuple[FramePacket, ...],
         frames2: tuple[FramePacket, ...],
@@ -987,15 +1142,20 @@ def _pick_preview_pair(
         max_skew: float = PREVIEW_PAIR_MAX_SKEW,
         analyzed_sequences: tuple[Collection[int], Collection[int]] = ((), ()),
         after_sequences: tuple[int, int] = (0, 0),
+        before_sequences: tuple[int, int] | None = None,
 ) -> tuple[FramePacket, FramePacket, float, float] | None:
     best = None
     best_key = None
     most_analyzed = 0
     for first in frames1:
+        if before_sequences is not None and first.sequence >= before_sequences[0]:
+            continue
         first_at = _preview_frame_time(first)
         if now - first_at > PREVIEW_PAIR_MAX_AGE:
             continue
         for second in frames2:
+            if before_sequences is not None and second.sequence >= before_sequences[1]:
+                continue
             second_at = _preview_frame_time(second)
             skew = abs(first_at - second_at)
             oldest = min(first_at, second_at)
@@ -1188,6 +1348,7 @@ class CameraBridgeService:
             detector: DroneDetector | None = None,
             secrets: list[str] | None = None,
             spatial_config_path: Path | None = None,
+            video_files: dict[str, Path] | None = None,
     ) -> None:
         if {source.key for source in sources} != set(CAMERA_KEYS):
             raise ValueError("the bridge requires exactly camera1 and camera2")
@@ -1198,6 +1359,8 @@ class CameraBridgeService:
         self._stop_event = threading.Event()
         self._shutdown_lock = threading.Lock()
         self._recording_lock = threading.Lock()
+        self._input_control_lock = threading.RLock()
+        self._video_playback: StereoVideoPlayback | None = None
         self._preview_pair_lock = threading.Lock()
         self._preview_epoch = uuid4().hex
         self._preview_pair: EncodedPreviewPair | None = None
@@ -1231,7 +1394,7 @@ class CameraBridgeService:
                 queue_size=output.record_queue_packets,
             )
             snapshots = SnapshotWriter(output, source.key)
-            worker = StreamWorker(source.stream, frames, status, recorder, self._stop_event, source.key)
+            worker = None if video_files is not None else StreamWorker(source.stream, frames, status, recorder, self._stop_event, source.key)
             self.cameras[source.key] = BridgeCameraRuntime(
                 source=source,
                 output=output,
@@ -1257,7 +1420,19 @@ class CameraBridgeService:
             per_camera_fps=detection_fps,
             result_ttl=0.6,
             max_frame_skew=spatial_frame_skew_seconds(self._spatial_config),
+            spatial_config=self._spatial_config,
         )
+        if video_files is not None:
+            self._video_playback = StereoVideoPlayback(
+                video_files,
+                {key: runtime.frames for key, runtime in self.cameras.items()},
+                {key: runtime.status for key, runtime in self.cameras.items()},
+                {key: runtime.recorder for key, runtime in self.cameras.items()},
+                self._stop_event,
+                self.detection.state,
+                self._video_terminal,
+                decoder_threads={key: runtime.source.stream.decoder_threads for key, runtime in self.cameras.items()},
+            )
 
     def _annotate_camera_frame(self, camera_key: str, image: np.ndarray) -> None:
         """Burn the freshest valid detection boxes into a recording frame."""
@@ -1293,7 +1468,25 @@ class CameraBridgeService:
         for runtime in self.cameras.values():
             runtime.recorder.start()
             runtime.snapshots.start()
-            runtime.worker.start()
+            if runtime.worker is not None:
+                runtime.worker.start()
+        if self._video_playback is not None:
+            self._video_playback.start()
+
+    def input_source_payload(self) -> dict[str, Any]:
+        playback = getattr(self, "_video_playback", None)
+        source = playback.snapshot() if playback is not None else {
+            "mode": "live", "state": "live", "positionSeconds": 0.0,
+            "videos": {key: "" for key in CAMERA_KEYS}, "error": "",
+        }
+        return {**source, "generation": self._preview_epoch}
+
+    def _video_terminal(self, _state: str, _error: str, generation: int) -> None:
+        with self._input_control_lock:
+            if self._video_playback is not None and self._video_playback.terminal_is_current(generation):
+                self.detection.request_stop()
+                for runtime in self.cameras.values():
+                    runtime.recorder.request_stop()
 
     def _safe_error(self, value: str) -> str:
         result = value
@@ -1314,6 +1507,22 @@ class CameraBridgeService:
             update = self._spatial_update
             idle = self._spatial_idle
         spatial = update.payload if update is not None and update.generation == generation else idle
+        streams_live = all(
+            status.state == "streaming" and packet is not None
+            for status, packet in stream_views.values()
+        )
+        if not detection_state["running"] or not streams_live:
+            # A disconnect or stop can occur between localization ticks. Never
+            # expose its last prediction as a live position during that interval.
+            spatial = {**spatial, "targets": []}
+            if spatial["state"] not in ("uncalibrated", "error"):
+                spatial.update(
+                    state="waiting_for_frames",
+                    message=(
+                        "监测已暂停。" if not detection_state["running"] else
+                        "相机连接中断，等待两路实时画面恢复。"
+                    ),
+                )
         identities = {
             (key, target[key + "Id"]): target["id"]
             for target in spatial["targets"]
@@ -1397,6 +1606,7 @@ class CameraBridgeService:
         }.get(spatial["state"], spatial["state"])
         return {
             "version": 1,
+            "source": self.input_source_payload(),
             "detection": detection_state,
             "preview": {"processor": preview_processor},
             "matchingDiagnostics": {
@@ -1437,7 +1647,7 @@ class CameraBridgeService:
             self._spatial_cache_key = None
             self._spatial_cache = None
             if hasattr(self, "detection"):
-                self.detection.set_spatial_frame_skew(spatial_frame_skew_seconds(config))
+                self.detection.set_spatial_config(config)
             return self.spatial_config_payload()
 
     def _update_spatial(self) -> None:
@@ -1464,11 +1674,33 @@ class CameraBridgeService:
                 for result in detections.values() if result is not None
             ]
             sample_at = min(frame_times) if len(frame_times) == 2 else -math.inf
-            targets = tracker.update(payload["targets"], sample_at, time.monotonic())
+            streams_live = all(
+                runtime.status.snapshot().state == "streaming" and runtime.frames.latest() is not None
+                for runtime in self.cameras.values()
+            )
+            running = self.detection.is_running()
+            if running and streams_live and payload["state"] not in ("uncalibrated", "error"):
+                # Missing detections and rejected geometry can bridge only the
+                # tracker's bounded prediction window; they are never new hits.
+                targets = tracker.update(payload["targets"], sample_at, time.monotonic())
+            else:
+                tracker = DronePositionTracker()
+                targets = []
+                if payload["state"] not in ("uncalibrated", "error"):
+                    payload = {
+                        **payload,
+                        "state": "waiting_for_frames",
+                        "message": (
+                            "监测已暂停。" if not running else
+                            "相机连接中断，等待两路实时画面恢复。"
+                        ),
+                    }
             payload = {**payload, "targets": targets}
             if targets:
                 if all(target["trackingState"] == "held" for target in targets):
-                    payload.update(state="ready", message="短时保留最近一次有效位置，等待双路重新确认。")
+                    payload.update(state="ready", message="短时保持最后可信显示位置，等待双路实测更新。")
+                elif any(target["trackingState"] == "predicted" for target in targets):
+                    payload.update(state="ready", message="短时运动预测，等待双目实测更新。")
                 else:
                     payload.update(state="ready", message="双目三角测量已更新无人机位置。")
             elif payload["state"] == "ready":
@@ -1511,7 +1743,10 @@ class CameraBridgeService:
             if localizer is self._spatial_localizer:
                 self._spatial_cache = result
                 self._spatial_cache_key = cache_key
-        return result
+                return result
+            # An import may finish while this calculation is in flight. Never
+            # return an old coordinate frame after the new one has been applied.
+            return self._spatial_idle
 
     def preview_jpeg(
             self,
@@ -1545,14 +1780,28 @@ class CameraBridgeService:
         while not self._stop_event.is_set():
             with self._preview_pair_lock:
                 now = time.monotonic()
-                first = first_frames.recent_snapshots()
-                second = second_frames.recent_snapshots()
-                results = self.detection.preview_detections()
-                selection = _pick_preview_pair(
-                    first, second, now,
-                    analyzed_sequences=(results["camera1"], results["camera2"]),
-                    after_sequences=(after_camera1, after_camera2),
-                )
+                playback = getattr(self, "_video_playback", None)
+                static_video = playback is not None and playback.snapshot()["state"] != "playing"
+                first, first_cleared = first_frames.stream_snapshots()
+                second, second_cleared = second_frames.stream_snapshots()
+                selection = None
+                if first and second:
+                    results, pending = self.detection.preview_detection_state()
+                    before = None
+                    # Advancing either cursor past an in-flight pair would lose
+                    # its exact-frame annotations when the second view finishes.
+                    if (pending is not None and now - pending.oldest_frame_at <= PREVIEW_PAIR_MAX_AGE
+                            and pending.sequences[0] > max(first_cleared, after_camera1)
+                            and pending.sequences[1] > max(second_cleared, after_camera2)):
+                        before = pending.sequences
+                    selection = _pick_preview_pair(
+                        _with_detected_packets(first, first_cleared, results["camera1"]),
+                        _with_detected_packets(second, second_cleared, results["camera2"]),
+                        max(_preview_frame_time(first[-1]), _preview_frame_time(second[-1])) if static_video else now,
+                        analyzed_sequences=(results["camera1"], results["camera2"]),
+                        after_sequences=(after_camera1, after_camera2),
+                        before_sequences=before,
+                    )
                 if selection is not None:
                     left, right, skew, oldest = selection
                     detection1 = results["camera1"].get(left.sequence)
@@ -1572,7 +1821,7 @@ class CameraBridgeService:
                         self._preview_pair_started_at = now
                         preview1 = first_encoder.encode_packet(left, detection1)
                         preview2 = second_encoder.encode_packet(right, detection2)
-                        if time.monotonic() - oldest <= PREVIEW_PAIR_MAX_AGE:
+                        if static_video or time.monotonic() - oldest <= PREVIEW_PAIR_MAX_AGE:
                             self._preview_pair = EncodedPreviewPair(
                                 preview1, preview2, skew, oldest, self._preview_epoch,
                             )
@@ -1584,10 +1833,19 @@ class CameraBridgeService:
         return None
 
     def start_detection(self) -> dict[str, Any]:
-        return {"detection": self.detection.request_start()}
+        with self._input_control_lock:
+            self.detection.request_start()
+            if self._video_playback is not None:
+                self._video_playback.play()
+            return {"detection": self.detection.state(), "source": self.input_source_payload()}
 
     def stop_detection(self) -> dict[str, Any]:
-        return {"detection": self.detection.request_stop()}
+        with self._input_control_lock:
+            if self._video_playback is not None:
+                self._video_playback.pause()
+                for runtime in self.cameras.values():
+                    runtime.recorder.request_stop()
+            return {"detection": self.detection.request_stop(), "source": self.input_source_payload()}
 
     def toggle_recording(self) -> dict[str, Any]:
         with self._recording_lock:
@@ -1699,7 +1957,10 @@ class CameraBridgeService:
         if self._spatial_thread.is_alive():
             self._spatial_thread.join(timeout=2.0)
         for runtime in self.cameras.values():
-            runtime.worker.join(timeout=runtime.source.stream.read_timeout + 2.0)
+            if runtime.worker is not None:
+                runtime.worker.join(timeout=runtime.source.stream.read_timeout + 2.0)
+        if self._video_playback is not None:
+            self._video_playback.close()
         for runtime in self.cameras.values():
             runtime.recorder.shutdown()
             runtime.snapshots.shutdown()
@@ -2087,6 +2348,16 @@ def main(argv: list[str] | None = None) -> int:
             camera1_password,
             camera2_password,
         )
+        input_mode = os.getenv("CAMERA_INPUT_MODE", "live")
+        if input_mode not in ("live", "video"):
+            raise ValueError("CAMERA_INPUT_MODE must be live or video")
+        video_files = None
+        if input_mode == "video":
+            if not all(os.getenv(f"CAMERA{index}_VIDEO_FILE", "").strip() for index in (1, 2)):
+                raise ValueError("Camera1 and Camera2 video files are required")
+            video_files = {f"camera{index}": Path(os.environ[f"CAMERA{index}_VIDEO_FILE"]) for index in (1, 2)}
+            if not all(filename.is_absolute() for filename in video_files.values()):
+                raise ValueError("Camera video files must use absolute paths")
         service = CameraBridgeService(
             sources,
             outputs,
@@ -2097,6 +2368,7 @@ def main(argv: list[str] | None = None) -> int:
             preview_max_fps=bridge_args.preview_max_fps,
             engine_cache_dir=engine_cache_dir,
             detection_fps=bridge_args.detection_fps,
+            video_files=video_files,
             secrets=[
                 camera1_password,
                 camera2_password,

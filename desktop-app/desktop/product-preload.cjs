@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('yuntongDesktop', Object.freeze({
   platform: process.platform,
+  selectVideo: (cameraId) => ipcRenderer.invoke('yuntong:select-video', cameraId),
   minimize: () => ipcRenderer.invoke('yuntong:window-minimize'),
   maximize: () => ipcRenderer.invoke('yuntong:window-maximize'),
   close: () => ipcRenderer.invoke('yuntong:window-close'),

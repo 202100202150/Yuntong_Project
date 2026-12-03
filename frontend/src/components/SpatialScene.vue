@@ -22,6 +22,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import type { SpatialPoint, SpatialStatus, SpatialTarget } from '@/types/camera-types';
 import { drawCampusBuildings, drawCampusBuildingsPlan } from '@/lib/campus-buildings';
 import { cameraLabel, originDistance } from '@/lib/camera-position';
+import { spatialDisplayTarget } from '@/lib/spatial-display';
 
 type ProjectedPoint = { x: number; y: number; depth: number };
 type SceneMode = '3d' | '2d';
@@ -39,9 +40,9 @@ const initialView = () => ({ yaw: -0.72, pitch: 0.56, zoom: 1, panX: 0, panY: 0 
 const view = ref(initialView());
 const dragRef = ref<{ x: number; y: number; mode: 'rotate' | 'pan'; yaw: number; pitch: number; panX: number; panY: number } | null>(null);
 
-// World points come exclusively from the calibrated backend, never from a display-only estimate.
+// Measurement and latency-compensated display points both come from the backend.
 const targets = computed(() => props.detecting && props.spatial.state === 'ready'
-  ? props.spatial.targets.filter(point => [point.x, point.y, point.z].every(Number.isFinite)) : []);
+  ? props.spatial.targets.filter(point => [point.x, point.y, point.z].every(Number.isFinite)).map(spatialDisplayTarget) : []);
 const statusLabel = computed(() => ({
   uncalibrated: '需要相机标定', ready: '米制定位有效', waiting_for_frames: '等待两路检测帧',
   frame_time_gap: '双路帧时差超限', no_targets: '等待双路无人机', no_valid_matches: '暂无可靠定位', error: '定位服务异常',
@@ -193,7 +194,7 @@ function draw(now: number) {
   movements.forEach(motion => {
     const { x, y, z } = pointAt(motion, now);
     const projected = p({ x, y, z });
-    const held = motion.target.trackingState === 'held';
+    const held = motion.target.trackingState !== 'measured';
     const color = held ? '#718398' : '#1d9b72';
     line(ctx, origin, projected, color + '66');
     ctx.fillStyle = color; ctx.beginPath(); ctx.arc(projected.x, projected.y, 6, 0, Math.PI * 2); ctx.fill();
@@ -201,7 +202,7 @@ function draw(now: number) {
     const distance = Math.hypot(x, y, z);
     const azimuth = Math.atan2(x, z) * 180 / Math.PI;
     const elevation = Math.atan2(y, Math.hypot(x, z)) * 180 / Math.PI;
-    const label = `${motion.target.label || 'drone'}${held ? '（短时保持）' : ''}  (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) m`;
+    const label = `${motion.target.label || 'drone'}${held ? (motion.target.trackingState === 'predicted' ? '（短时预测）' : '（短时保持）') : ''}  (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) m`;
     const detail = `距离 ≈ ${distance.toFixed(1)} m · 方位 ${azimuth.toFixed(1)}° · 仰角 ${elevation.toFixed(1)}°`;
     const textWidth = Math.max(ctx.measureText(label).width, ctx.measureText(detail).width);
     const textX = Math.max(8, Math.min(projected.x + 10, width - textWidth - 8));

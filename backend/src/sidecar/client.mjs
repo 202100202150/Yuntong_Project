@@ -10,6 +10,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(__dirname, '..', '..');
 const defaultRoot = path.resolve(backendRoot, '..', 'desktop-app');
 const softwareRootPath = path.resolve(process.env.YUNTONG_ROOT || defaultRoot);
+export const stereoPreview = Object.freeze({
+  width: 1920,
+  height: 1080,
+  jpegQuality: 85,
+  maxFps: 30,
+});
+
 let runtimeOptions = {};
 export function configureCameraBridge(options) { runtimeOptions = options; }
 export async function restartCameraBridge() {
@@ -38,7 +45,7 @@ export function resolveCameraProject() {
     : monorepoProjectPath;
   const pythonPath = process.env.YUNTONG_CAMERA_PYTHON
     ? path.resolve(softwareRootPath, process.env.YUNTONG_CAMERA_PYTHON)
-    : path.join(softwareRootPath, 'work', 'gpu-runtime', '.venv', 'Scripts', 'python.exe');
+    : path.join(softwareRootPath, '..', 'python-gpu', '.venv', 'Scripts', 'python.exe');
   const scriptPath = path.join(projectPath, 'camera_bridge.py');
   const modelPath = runtimeOptions.modelPath || process.env.YUNTONG_DRONE_MODEL
     ? path.resolve(softwareRootPath, runtimeOptions.modelPath || process.env.YUNTONG_DRONE_MODEL)
@@ -74,10 +81,10 @@ export function startCameraBridge() {
         paths.pythonPath,
         [
           paths.scriptPath,
-          '--preview-width', '768',
-          '--preview-height', '432',
-          '--preview-jpeg-quality', '78',
-          '--preview-max-fps', '30',
+          '--preview-width', String(stereoPreview.width),
+          '--preview-height', String(stereoPreview.height),
+          '--preview-jpeg-quality', String(stereoPreview.jpegQuality),
+          '--preview-max-fps', String(stereoPreview.maxFps),
           '--detection-fps', String(runtimeOptions.detectionFps ?? 12.5),
         ],
         {

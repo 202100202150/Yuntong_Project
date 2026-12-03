@@ -34,7 +34,7 @@ const cameraDestination = path.join(output, 'camera-rtsp-low-latency');
 await fs.mkdir(cameraDestination, { recursive: true });
 for (const entry of await fs.readdir(cameraSource, { withFileTypes: true })) {
   if (!entry.isFile()) continue;
-  if (!entry.name.endsWith('.py') && entry.name !== 'aprilgrid-6x6.json' && !/^requirements.*\.txt$/.test(entry.name)) continue;
+  if (!entry.name.endsWith('.py') && !['aprilgrid-6x6.json', 'spatial-config.json'].includes(entry.name) && !/^requirements.*\.txt$/.test(entry.name)) continue;
   if (entry.name.startsWith('test_')) continue;
   await fs.copyFile(path.join(cameraSource, entry.name), path.join(cameraDestination, entry.name));
 }
@@ -45,4 +45,14 @@ if (await fs.stat(model).catch(() => null)) {
 } else {
   console.warn('drone.onnx 未包含于源目录；安装后请配置 YUNTONG_DRONE_MODEL。');
 }
+const pythonRuntime = path.join(root, 'python-gpu');
+await fs.access(path.join(pythonRuntime, '.venv', 'Scripts', 'python.exe'));
+await fs.cp(pythonRuntime, path.join(output, 'python-gpu'), {
+  recursive: true,
+  filter: source => path.basename(source) !== '__pycache__' && !source.endsWith('.pyc'),
+});
+const tools = path.join(root, 'tools', 'ffmpeg');
+await fs.access(path.join(tools, 'ffmpeg.exe'));
+await fs.access(path.join(tools, 'ffprobe.exe'));
+await fs.cp(tools, path.join(output, 'tools', 'ffmpeg'), { recursive: true });
 console.log('Product runtime prepared: ' + output);

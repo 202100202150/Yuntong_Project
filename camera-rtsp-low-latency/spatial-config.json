@@ -6,44 +6,44 @@
     "xAxis": "left",
     "yAxis": "up",
     "zAxis": "forward",
-    "description": "Origin is the midpoint of the two optical centres; C1 is right, C2 is left."
+    "description": "Origin is the midpoint of the two optical centres. Camera1 is left and Camera2 is right."
   },
   "rig": {
     "midpoint": {
-      "x": 0.0,
-      "y": 0.0,
-      "z": 0.0
+      "x": 0,
+      "y": 0,
+      "z": 0
     },
-    "baselineMeters": 5.077667306501671,
-    "baselineYawDeg": 0.0,
+    "baselineMeters": 30.46623959487774,
+    "baselineYawDeg": 0,
     "geometrySource": "extrinsics",
     "cameraPositions": {
       "camera1": {
-        "x": 2.5388336532508355,
-        "y": 0.0,
-        "z": 0.0,
+        "x": 15.23311979743887,
+        "y": 0,
+        "z": 0,
         "side": "left",
-        "distanceToOriginMeters": 2.5388336532508355
+        "distanceToOriginMeters": 15.23311979743887
       },
       "camera2": {
-        "x": -2.5388336532508355,
-        "y": 0.0,
-        "z": 0.0,
+        "x": -15.23311979743887,
+        "y": 0,
+        "z": 0,
         "side": "right",
-        "distanceToOriginMeters": 2.5388336532508355
+        "distanceToOriginMeters": 15.23311979743887
       }
     }
   },
   "cameras": {
     "camera1": {
       "offset": {
-        "x": 0.0,
-        "y": 0.0,
-        "z": 0.0
+        "x": 0,
+        "y": 0,
+        "z": 0
       },
-      "yawDeg": 0.0,
-      "pitchDeg": 0.0,
-      "rollDeg": 0.0,
+      "yawDeg": 0,
+      "pitchDeg": 0,
+      "rollDeg": 0,
       "intrinsics": {
         "imageWidth": 3840,
         "imageHeight": 2160,
@@ -63,13 +63,13 @@
     },
     "camera2": {
       "offset": {
-        "x": 0.0,
-        "y": 0.0,
-        "z": 0.0
+        "x": 0,
+        "y": 0,
+        "z": 0
       },
-      "yawDeg": 0.0,
-      "pitchDeg": 0.0,
-      "rollDeg": 0.0,
+      "yawDeg": 0,
+      "pitchDeg": 0,
+      "rollDeg": 0,
       "intrinsics": {
         "imageWidth": 3840,
         "imageHeight": 2160,
@@ -90,72 +90,72 @@
   },
   "extrinsics": {
     "enabled": true,
-    "commonFrame": "AprilGrid",
+    "commonFrame": "Air3S_20261202_ENU",
     "camera1": {
       "rotationCameraToBoard": [
         [
-          -0.7335510557639408,
-          -0.004549644770311497,
-          -0.6796191207728576
+          0.9841894321191454,
+          0.08293127386852717,
+          0.15650420288138522
         ],
         [
-          -0.008196503457752113,
-          0.9999640907838581,
-          0.002152782822250483
+          -0.17672727507253877,
+          0.5185401787947292,
+          0.8365904333788223
         ],
         [
-          0.6795849217858464,
-          0.007149676585461494,
-          -0.7335620056996193
+          -0.011774206997911124,
+          -0.8510220248560396,
+          0.5249979821480238
         ]
       ],
       "translationCameraInBoard": [
-        3.3416126049456114,
-        -0.9855535587463466,
-        2.524232419789307
+        -14.80672674665401,
+        -20.179991538479307,
+        -9.938561216003842
       ],
-      "source": "extrinsics.json"
+      "source": "Camera1_extrinsics_20261202.json"
     },
     "camera2": {
       "rotationCameraToBoard": [
         [
-          -0.9981528852817544,
-          -0.048122497670851534,
-          -0.03708156983769573
+          0.9826695207309414,
+          -0.0735370138772847,
+          -0.17015557768240888
         ],
         [
-          -0.0426187346589079,
-          0.9896397928833935,
-          -0.13710114440728363
+          0.18416530892414265,
+          0.4916285938601943,
+          0.8511077867625955
         ],
         [
-          0.043295046596378894,
-          -0.13526753327991212,
-          -0.9898627346155553
+          0.021065422267245705,
+          -0.8676944354374185,
+          0.4966514015842928
         ]
       ],
       "translationCameraInBoard": [
-        -1.2701487199494534,
-        -0.1732592903921784,
-        4.487530863561169
+        15.655128339798429,
+        -19.6645363145232,
+        -9.976583006655403
       ],
-      "source": "extrinsics.json"
+      "source": "Camera2_extrinsics_20261202.json"
     }
   },
   "stereo": {
     "processingScale": 0.32,
-    "minDisparity": 0.0,
+    "minDisparity": 0,
     "numDisparities": 128,
     "blockSize": 5,
     "minValidDepthPoints": 3,
     "minDepthMeters": 0.2,
-    "maxDepthMeters": 100.0
+    "maxDepthMeters": 100
   },
   "quality": {
-    "maxFrameSkewMs": 1000.0,
-    "maxReprojectionErrorPx": 50.0,
+    "maxFrameSkewMs": 1000,
+    "maxReprojectionErrorPx": 50,
     "minFeatureMatches": 3,
-    "maxRangeMeters": 100.0,
+    "maxRangeMeters": 100,
     "minTriangulationAngleDeg": 0.01
   }
 }

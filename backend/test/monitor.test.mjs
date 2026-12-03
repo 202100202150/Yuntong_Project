@@ -46,7 +46,7 @@ test('monitor device configuration is durable, sanitized, permission checked and
   const created = await f.call('/monitor/devices', 'POST', deviceBody);
   assert.equal(created.status, 201);
   assert.equal(created.value.device.id, 'camera3');
-  assert.equal(created.value.device.code, 'C3');
+  assert.equal(created.value.device.code, 'Camera3');
   assert.equal(created.value.device.isStereo, false);
   assert.equal(created.value.device.passwordConfigured, true);
   assert.ok(!JSON.stringify(created.value).includes(deviceBody.password));
@@ -89,6 +89,36 @@ test('scene registration persists only finite explicit input and never invents d
   const afterDelete = (await f.call('/monitor/scene-config')).value.config;
   assert.equal(afterDelete.cameraPositions[added.value.device.id], undefined);
   assert.equal(afterDelete.cameraDirections[added.value.device.id], undefined);
+});
+
+test('stereo rooftop anchors persist separately without changing the saved manual registration', async t => {
+  const f = await fixture(t); await f.setup();
+  const initial = (await f.call('/monitor/scene-config')).value.config;
+  const manual = { ...initial, registered: false, origin: { x: 100, y: 2, z: -20 }, yawDeg: 45, scale: 0.01,
+    cameraDirections: { camera1: { yawDeg: 15, pitchDeg: 5, horizontalFovDeg: 68, verticalFovDeg: 42, rangeMeters: 80 } },
+    cameraPositions: { camera2: { x: 2, y: 3, z: 4 } } };
+  const config = { ...manual, stereoProjection: { enabled: true,
+    camera1Anchor: { x: 40, y: 75, z: -20 }, camera2Anchor: { x: -35, y: 33, z: 22 } } };
+  assert.equal((await f.call('/monitor/scene-config', 'PUT', { config })).status, 200);
+  assert.deepEqual((await f.call('/monitor/scene-config')).value.config, config);
+  const connection = openProductDatabase(f.directory);
+  assert.deepEqual(connection.get('monitorSceneConfig'), config);
+  connection.db.close();
+  const rejected = [null, {}, { ...config.stereoProjection, enabled: 'true' },
+    { ...config.stereoProjection, camera1Anchor: undefined },
+    { ...config.stereoProjection, camera1Anchor: { x: null, y: 5, z: 2 } },
+    { enabled: true, camera1Anchor: { x: 1, y: 1, z: 2 }, camera2Anchor: { x: 1, y: 9, z: 2 } },
+    { enabled: true, camera1Anchor: { x: 1, y: 1, z: 2 }, camera2Anchor: { x: 1, y: 1, z: 2 } }];
+  for (const stereoProjection of rejected) {
+    assert.equal((await f.call('/monitor/scene-config', 'PUT', { ...config, stereoProjection })).status, 400);
+  }
+  assert.deepEqual((await f.call('/monitor/scene-config')).value.config, config);
+  const disabled = { ...config, stereoProjection: { ...config.stereoProjection, enabled: false } };
+  assert.equal((await f.call('/monitor/scene-config', 'PUT', disabled)).status, 200);
+  const saved = (await f.call('/monitor/scene-config')).value.config;
+  assert.equal(saved.stereoProjection.enabled, false);
+  const { stereoProjection: _, ...savedManual } = saved;
+  assert.deepEqual(savedManual, manual);
 });
 
 test('monitor frames and snapshots use real provider bytes; unavailable and stale streams do not produce images', async t => {

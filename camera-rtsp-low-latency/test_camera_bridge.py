@@ -10,7 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.error
 import urllib.request
 
@@ -20,6 +20,7 @@ import numpy as np
 
 from camera_bridge import (
     CameraBridgeService,
+    DetectionAnchor,
     DetectionCoordinator,
     DetectionResult,
     DroneImageTracker,
@@ -32,6 +33,7 @@ from camera_bridge import (
     validate_png,
 )
 from drone_tracking import DronePositionTracker
+from spatial_localization import default_config
 from camera_low_latency import (
     CameraSource,
     LatestFrameBuffer,
@@ -52,6 +54,27 @@ def png_bytes(width: int = 16, height: int = 12) -> bytes:
 
 
 class AlgorithmTests(unittest.TestCase):
+    def test_local_recovery_requires_recent_same_camera_and_stream(self) -> None:
+        left = LatestFrameBuffer()
+        right = LatestFrameBuffer()
+        detector = DetectionCoordinator({"camera1": left, "camera2": right}, SimpleNamespace())
+        detector.request_start()
+        generation = detector.generation()
+        image = np.zeros((8, 8, 3), dtype=np.uint8)
+        bbox = (1.0, 1.0, 3.0, 3.0)
+        left.publish(image, 100.0, None, None)
+        detector._recovery_anchors["camera1"] = DetectionAnchor(1, 100.0, bbox)
+        left.publish(image, 100.2, None, None)
+        right.publish(image, 100.2, None, None)
+        self.assertEqual(detector._recovery_bbox("camera1", left.latest(), generation), bbox)
+        self.assertIsNone(detector._recovery_bbox("camera2", right.latest(), generation))
+        left.publish(image, 100.46, None, None)
+        self.assertIsNone(detector._recovery_bbox("camera1", left.latest(), generation))
+
+        left.clear()
+        left.publish(image, 100.3, None, None)
+        self.assertIsNone(detector._recovery_bbox("camera1", left.latest(), generation))
+
     def test_small_fast_drone_keeps_id_without_box_overlap(self) -> None:
         tracker = DroneImageTracker()
         first, = tracker.update([((20.0, 24.0, 28.0, 30.0), 0.9)], 1920)
@@ -72,11 +95,17 @@ class AlgorithmTests(unittest.TestCase):
             self.assertGreater(second[axis], first[axis])
         self.assertGreater(second["azimuthDeg"], first["azimuthDeg"])
         self.assertGreater(second["elevationDeg"], first["elevationDeg"])
+        track = next(iter(tracker._tracks.values()))
+        accepted = track.observed.copy()
         outlier, = tracker.update([observation(1.1, 1.2, 85, left="track-2")], 1.3, 1.31)
-        self.assertEqual([outlier[a] for a in "xyz"], [second[a] for a in "xyz"])
+        np.testing.assert_array_equal(track.observed, accepted)
+        self.assertEqual(track.observed_at, 1.2)
+        self.assertEqual(track.hits, 3)
+        self.assertIn(outlier["trackingState"], ("predicted", "held"))
+        self.assertLess(outlier["z"], 30)
         held, = tracker.update([], float("-inf"), 1.41)
-        self.assertEqual(held["trackingState"], "held")
-        self.assertEqual(tracker.update([], float("-inf"), 1.70), [])
+        self.assertIn(held["trackingState"], ("predicted", "held"))
+        self.assertEqual(tracker.update([], float("-inf"), 1.2 + max(tracker.HOLD_SECONDS, tracker.PREDICTION_SECONDS) + 0.01), [])
 
     def test_draw_drone_objects_burns_box_and_drone_label_into_frame(self) -> None:
         """The frame handed to a recorder/snapshot must contain the annotation pixels."""
@@ -214,6 +243,98 @@ class SchedulingTests(unittest.TestCase):
             assert raw is not None
             self.assertEqual((raw.camera1.detection_sequence, raw.camera2.detection_sequence), (0, 0))
 
+    def test_first_pending_pair_keeps_both_annotations_after_raw_frames_roll_over(self) -> None:
+        service, frames = self._preview_service(160, 100)
+        coordinator = service.detection
+        entered = {key: threading.Event() for key in frames}
+        resume = {key: threading.Event() for key in frames}
+        box = (20.0, 48.0, 40.0, 72.0)
+
+        def detect(image):
+            camera = "camera1" if image[0, 0, 0] == 11 else "camera2"
+            entered[camera].set()
+            if not resume[camera].wait(2.0):
+                raise TimeoutError("test did not release the detector")
+            return [(box, 0.9)]
+
+        def fetch():
+            return service.preview_pair(
+                after_camera1=0, after_camera2=0, wait_timeout=0, epoch="",
+            )
+
+        for key, buffer in frames.items():
+            image = np.zeros((100, 160, 3), dtype=np.uint8)
+            image[0, 0, 0] = 11 if key == "camera1" else 22
+            image[57:63, 27:33] = 255
+            buffer.publish(image, 10.0, None, None)
+
+        with patch.object(coordinator.detector, "detect", side_effect=detect), patch(
+                "camera_bridge.time.monotonic", return_value=10.01,
+        ) as clock:
+            coordinator.start()
+            try:
+                coordinator.request_start()
+                self.assertTrue(entered["camera1"].wait(2.0))
+                self.assertIsNone(fetch())  # Neither result is ready.
+                resume["camera1"].set()
+                self.assertTrue(entered["camera2"].wait(2.0))
+                self.assertIsNone(fetch())  # Do not consume C2's sequence with just C1's box.
+
+                for buffer in frames.values():
+                    for captured_at in (10.04, 10.08, 10.12, 10.16):
+                        buffer.publish(np.zeros((100, 160, 3), dtype=np.uint8), captured_at, None, None)
+                    self.assertEqual(buffer.recent_snapshots()[0].sequence, 2)
+                clock.return_value = 10.18
+                resume["camera2"].set()
+                with coordinator._condition:
+                    self.assertTrue(coordinator._condition.wait_for(
+                        lambda: coordinator.latest("camera2") is not None, timeout=2.0,
+                    ))
+
+                pair = fetch()
+                assert pair is not None
+                for preview in (pair.camera1, pair.camera2):
+                    self.assertEqual((preview.sequence, preview.detection_sequence), (1, 1))
+                    image = cv2.imdecode(np.frombuffer(preview.jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    self.assertGreater(int(image[60, 30].min()), 200)
+                    blue, green, red = map(int, image[72, 30])
+                    self.assertGreater(green, max(blue, red) + 50)
+
+                frames["camera2"].clear()
+                self.assertIsNone(fetch())
+                frames["camera2"].publish(np.zeros((100, 160, 3), dtype=np.uint8), 10.19, None, None)
+                clock.return_value = 10.22
+                reconnect = fetch()
+                assert reconnect is not None
+                self.assertEqual((reconnect.camera2.sequence, reconnect.camera2.detection_sequence), (6, 0))
+            finally:
+                for event in resume.values():
+                    event.set()
+                coordinator.shutdown()
+
+    def test_paired_preview_resumes_raw_video_after_pending_pair_expires(self) -> None:
+        service, frames = self._preview_service()
+        service.detection.request_start()
+        image = np.zeros((24, 32, 3), dtype=np.uint8)
+        for buffer in frames.values():
+            buffer.publish(image, 10.0, None, None)
+
+        def fetch():
+            return service.preview_pair(
+                after_camera1=0, after_camera2=0, wait_timeout=0, epoch="",
+            )
+
+        with patch("camera_bridge.time.monotonic", return_value=10.01):
+            self.assertIsNotNone(service.detection._select_work())
+            self.assertIsNone(fetch())
+        for buffer in frames.values():
+            buffer.publish(image, 10.31, None, None)
+        with patch("camera_bridge.time.monotonic", return_value=10.32):
+            raw = fetch()
+            assert raw is not None
+            self.assertEqual((raw.camera1.sequence, raw.camera2.sequence), (2, 2))
+            self.assertEqual((raw.camera1.detection_sequence, raw.camera2.detection_sequence), (0, 0))
+
     def test_single_preview_never_overlays_a_stale_detection_on_new_video(self) -> None:
         service, frames = self._preview_service()
         service.detection.request_start()
@@ -333,6 +454,195 @@ class SchedulingTests(unittest.TestCase):
         coordinator.request_stop()
         self.assertIsNone(coordinator.latest("camera1"))
         coordinator.shutdown()
+
+
+class StereoRecoveryCoordinatorTests(unittest.TestCase):
+    REFERENCE_BOX = (1991.5, 1060.0, 2031.5, 1100.0)
+    MISSING_BOX = (1808.5, 1060.0, 1848.5, 1100.0)
+    REGIONS = [(1600, 500, 1600, 1280), (1500, 400, 1600, 1280)]
+
+    @staticmethod
+    def config():
+        config = default_config()
+        for camera in config['cameras'].values():
+            camera['intrinsics'].update(imageWidth=3840, imageHeight=2160,
+                fx=3000.0, fy=3000.0, cx=1920.0, cy=1080.0, source='calibrated:test')
+        return config
+
+    def guidance_fixture(self):
+        frames = {key: LatestFrameBuffer() for key in ('camera1', 'camera2')}
+        detector = SimpleNamespace(detect=Mock(return_value=[((208.5, 560.0, 248.5, 600.0), .7)]))
+        coordinator = DetectionCoordinator(frames, detector, spatial_config=self.config())
+        coordinator.request_start()
+        now = time.monotonic()
+        image = np.zeros((2160, 3840, 3), dtype=np.uint8)
+        for buffer in frames.values():
+            buffer.publish(image, now, None, None)
+        coordinator._results['camera1'] = DetectionResult(
+            1, now, now, image, (DroneObject('track-1', .8, self.REFERENCE_BOX),),
+            frame_monotonic=now, generation=coordinator.generation(),
+        )
+        return coordinator, frames['camera2'].latest(), detector
+
+    def test_guidance_requires_calibration_fresh_generation_and_current_streams(self):
+        for scenario in ('no_reference', 'no_objects', 'wrong_generation', 'old_result',
+                         'frame_skew', 'reference_clear', 'own_clear', 'stopped', 'uncalibrated'):
+            with self.subTest(scenario=scenario):
+                coordinator, packet, detector = self.guidance_fixture()
+                generation = coordinator.generation()
+                reference = coordinator._results['camera1']
+                if scenario == 'no_reference':
+                    coordinator._results['camera1'] = None
+                elif scenario == 'no_objects':
+                    coordinator._results['camera1'] = replace(reference, objects=())
+                elif scenario == 'wrong_generation':
+                    coordinator._results['camera1'] = replace(reference, generation=generation - 1)
+                elif scenario == 'old_result':
+                    coordinator._results['camera1'] = replace(reference, completed_monotonic=reference.completed_monotonic - 1)
+                elif scenario == 'frame_skew':
+                    coordinator._results['camera1'] = replace(reference, frame_monotonic=reference.frame_monotonic - .201)
+                elif scenario == 'reference_clear':
+                    coordinator.frames['camera1'].clear()
+                elif scenario == 'own_clear':
+                    coordinator.frames['camera2'].clear()
+                elif scenario == 'stopped':
+                    coordinator.request_stop()
+                else:
+                    coordinator.set_spatial_config(default_config())
+                with patch('camera_bridge.regions_for_reference') as regions:
+                    self.assertEqual(coordinator._recover_with_stereo('camera2', packet, generation), [])
+                regions.assert_not_called()
+                detector.detect.assert_not_called()
+
+    def test_guidance_uses_corrected_frame_time_and_maps_current_crop_to_native(self):
+        coordinator, packet, detector = self.guidance_fixture()
+        packet = replace(packet, received_monotonic=packet.received_monotonic + .5, pts_backlog_seconds=.5)
+        with patch('camera_bridge.regions_for_reference', return_value=self.REGIONS):
+            found = coordinator._recover_with_stereo('camera2', packet, coordinator.generation())
+        self.assertEqual(found, [(self.MISSING_BOX, .7)])
+        self.assertEqual(detector.detect.call_count, 1)
+        self.assertEqual(detector.detect.call_args.args[0].shape, (1280, 1600, 3))
+
+    def test_guidance_discards_crop_edges_and_results_invalidated_during_inference(self):
+        for scenario in ('crop_edge', 'wrong_geometry', 'reference_clear', 'own_clear', 'new_generation', 'new_config'):
+            with self.subTest(scenario=scenario):
+                coordinator, packet, detector = self.guidance_fixture()
+                generation = coordinator.generation()
+                def detect(crop):
+                    if scenario == 'reference_clear':
+                        coordinator.frames['camera1'].clear()
+                    elif scenario == 'own_clear':
+                        coordinator.frames['camera2'].clear()
+                    elif scenario == 'new_generation':
+                        coordinator.request_stop()
+                        coordinator.request_start()
+                    elif scenario == 'new_config':
+                        coordinator.set_spatial_config(self.config())
+                    if scenario == 'crop_edge':
+                        return [((0, 560, 40, 600), .99)]
+                    if scenario == 'wrong_geometry':
+                        return [((208.5, 760.0, 248.5, 800.0), .99)]
+                    return [((208.5, 560.0, 248.5, 600.0), .7)]
+                detector.detect.side_effect = detect
+                with patch('camera_bridge.regions_for_reference', return_value=self.REGIONS):
+                    self.assertEqual(coordinator._recover_with_stereo('camera2', packet, generation), [])
+                self.assertEqual(detector.detect.call_count, 1)
+
+    def test_worker_cycles_one_guided_crop_and_only_publishes_current_model_hits(self):
+        frames = {key: LatestFrameBuffer() for key in ('camera1', 'camera2')}
+        crop_shapes = []
+        crop_hits = [True]
+        def detect(image):
+            if image.shape[:2] == (2160, 3840):
+                return [(self.REFERENCE_BOX, .8)] if image[0, 0, 0] == 1 else []
+            crop_shapes.append(image.shape)
+            if not crop_hits[0]:
+                return []
+            x, y, _, _ = self.REGIONS[(len(crop_shapes) - 1) % len(self.REGIONS)]
+            a, b, c, d = self.MISSING_BOX
+            return [((a - x, b - y, c - x, d - y), .7)]
+        detector = SimpleNamespace(load=lambda: None, detect=detect)
+        coordinator = DetectionCoordinator(frames, detector, spatial_config=self.config(), per_camera_fps=1000)
+        image1 = np.full((2160, 3840, 3), 1, dtype=np.uint8)
+        image2 = np.full((2160, 3840, 3), 2, dtype=np.uint8)
+        now = time.monotonic()
+        for key, image in (('camera1', image1), ('camera2', image2)):
+            frames[key].publish(image, now, None, None)
+        def wait_result(sequence):
+            with coordinator._condition:
+                self.assertTrue(coordinator._condition.wait_for(
+                    lambda: coordinator._results['camera2'] is not None
+                    and coordinator._results['camera2'].sequence == sequence, timeout=2))
+                return coordinator._results['camera2']
+        with patch('camera_bridge.regions_for_reference', return_value=self.REGIONS):
+            coordinator.start()
+            coordinator.request_start()
+            try:
+                first = wait_result(1)
+                self.assertEqual(first.objects[0].bbox, self.MISSING_BOX)
+                self.assertIs(first.frame, image2)
+                self.assertEqual(first.generation, coordinator.generation())
+                self.assertEqual(coordinator._recovery_anchors['camera2'].bbox, self.MISSING_BOX)
+                frames['camera2'].publish(image2, now + .06, None, None)
+                self.assertEqual(wait_result(2).objects[0].bbox, self.MISSING_BOX)
+                anchor = coordinator._recovery_anchors['camera2']
+                crop_hits[0] = False
+                frames['camera2'].publish(image2, now + .12, None, None)
+                self.assertEqual(wait_result(3).objects, ())
+                self.assertEqual(coordinator._recovery_anchors['camera2'], anchor)
+                self.assertEqual(crop_shapes, [(1280, 1600, 3)] * 3)
+            finally:
+                coordinator.request_stop()
+                coordinator.shutdown()
+
+    def test_worker_local_retry_spends_only_one_extra_inference_even_when_it_misses(self):
+        frames = {key: LatestFrameBuffer() for key in ('camera1', 'camera2')}
+        inference_calls = []
+        local_calls = []
+        def detect(image):
+            marker = int(image[0, 0, 0])
+            inference_calls.append((marker, image.shape))
+            if image.shape[:2] == (2160, 3840):
+                if marker == 1:
+                    return [(self.REFERENCE_BOX, .8)]
+                if marker == 2:
+                    return [(self.MISSING_BOX, .7)]
+            return []
+        def recover_near(image, box):
+            local_calls.append((int(image[0, 0, 0]), box))
+            # Count the extra model call inside local recovery, just as the
+            # production recover_near method calls detect on its crop.
+            return detect(image[500:1780, 1600:3200])
+        detector = SimpleNamespace(load=lambda: None, detect=detect, recover_near=recover_near)
+        coordinator = DetectionCoordinator(frames, detector, spatial_config=self.config(), per_camera_fps=1000)
+        now = time.monotonic()
+        for key, marker in (('camera1', 1), ('camera2', 2)):
+            frames[key].publish(np.full((2160, 3840, 3), marker, dtype=np.uint8), now, None, None)
+        def wait_result(sequence):
+            with coordinator._condition:
+                self.assertTrue(coordinator._condition.wait_for(
+                    lambda: coordinator._results['camera2'] is not None
+                    and coordinator._results['camera2'].sequence == sequence, timeout=2))
+                return coordinator._results['camera2']
+        with patch('camera_bridge.regions_for_reference', return_value=self.REGIONS) as guided_regions:
+            coordinator.start()
+            coordinator.request_start()
+            try:
+                self.assertEqual(wait_result(1).objects[0].bbox, self.MISSING_BOX)
+                anchor = coordinator._recovery_anchors['camera2']
+                for sequence, marker in ((2, 3), (3, 4)):
+                    frames['camera2'].publish(np.full((2160, 3840, 3), marker, dtype=np.uint8),
+                        now + .06 * (sequence - 1), None, None)
+                    self.assertEqual(wait_result(sequence).objects, ())
+                    self.assertEqual(coordinator._recovery_anchors['camera2'], anchor)
+                guided_regions.assert_not_called()
+                self.assertEqual([marker for marker, _ in local_calls], [3, 4])
+                for marker in (3, 4):
+                    self.assertEqual([shape for value, shape in inference_calls if value == marker],
+                        [(2160, 3840, 3), (1280, 1600, 3)])
+            finally:
+                coordinator.request_stop()
+                coordinator.shutdown()
 
 
 class SnapshotTests(unittest.TestCase):

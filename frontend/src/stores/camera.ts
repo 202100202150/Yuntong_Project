@@ -14,9 +14,10 @@ const emptyStatus: CameraBridgeStatus = {
   precision: 'unreported',
   previewProcessor: 'unreported',
   engineState: 'unreported',
+  source: { mode: 'live', state: 'live', positionSeconds: 0, videos: {}, error: '' },
   spatial: {
     state: 'uncalibrated',
-    message: '等待定位服务；请在设备管理中完成相机标定。',
+    message: '等待定位服务。请在「模型坐标配准 → 双目相机标定」中完成相机标定。',
     units: 'm',
     cameras: {},
     targets: [],
@@ -62,6 +63,9 @@ export const useCameraStore = defineStore('camera', {
     status: emptyStatus as CameraBridgeStatus,
     runState: 'idle' as RunState,
     detectionBusy: false,
+    sourceBusy: false,
+    sourceEpoch: 0,
+    statusRevision: 0,
     recordingBusy: false,
     displayFps: { camera1: 0, camera2: 0 } as Record<CameraId, number>,
     toasts: [] as Toast[],
@@ -77,12 +81,15 @@ export const useCameraStore = defineStore('camera', {
     },
 
     async refreshStatus() {
+      const revision = this.statusRevision;
       try {
         const raw = await cameraBridge.getStatus();
+        if (revision !== this.statusRevision || this.sourceBusy || this.detectionBusy) return;
 
         // 强行映射兼容各种后端字段名
         const mappedStatus = {
           ...raw,
+          source: raw.source || emptyStatus.source,
           spatial: raw.spatial || emptyStatus.spatial,
           inferenceProvider: raw.inferenceProvider || (raw as any).inference_provider || 'unreported',
           engineState: raw.engineState || (raw as any).engine_state || 'unreported',
@@ -109,6 +116,7 @@ export const useCameraStore = defineStore('camera', {
           this.runState = 'paused';
         }
       } catch (err: any) {
+        if (revision !== this.statusRevision || this.sourceBusy || this.detectionBusy) return;
         this.runState = 'idle';
         this.status = { ...this.status, detecting: false, recording: false, serviceState: 'error', error: err.message,
           cameras: { camera1: { ...emptyStatus.cameras.camera1, state: 'error' }, camera2: { ...emptyStatus.cameras.camera2, state: 'error' } },
@@ -117,9 +125,11 @@ export const useCameraStore = defineStore('camera', {
     },
 
     async setDetection(enabled: boolean): Promise<void> {
-      if (this.detectionBusy) return;
+      if (this.detectionBusy || this.sourceBusy) return;
+      this.statusRevision++;
       this.detectionBusy = true;
       this.runState = 'starting';
+      let refreshAfterFailure = false;
       try {
         const confirmed = enabled ? await cameraBridge.startDetection() : await cameraBridge.stopDetection();
         this.status = confirmed;
@@ -130,11 +140,13 @@ export const useCameraStore = defineStore('camera', {
         else this.toast('监测已启用，推理服务正在准备。', 'info');
       } catch (err: any) {
         this.toast(err.message, 'error');
-        await this.refreshStatus();
+        refreshAfterFailure = true;
       } finally {
+        this.statusRevision++;
         this.detectionBusy = false;
         this.runState = this.status.detecting ? 'running' : this.status.serviceState === 'error' ? 'idle' : 'paused';
       }
+      if (refreshAfterFailure) await this.refreshStatus();
     },
 
     async toggleDetection(): Promise<void> {
@@ -143,6 +155,26 @@ export const useCameraStore = defineStore('camera', {
 
     async stopDetection(): Promise<void> {
       await this.setDetection(false);
+    },
+
+    async setVideoSource(input: { mode: 'live' } | { mode: 'video'; videos: Record<CameraId, string> }): Promise<void> {
+      if (this.sourceBusy || this.detectionBusy) return;
+      this.sourceBusy = true;
+      this.statusRevision++;
+      try {
+        const result = await cameraBridge.setVideoSource(input);
+        if (!result.applied || result.source.mode !== input.mode) throw new Error('服务未确认视频源切换，请重试。');
+        this.status = { ...this.status, source: result.source, detecting: false, recording: false,
+          cameras: { camera1: { ...this.status.cameras.camera1, frameAvailable: false, objects: [], detectionCount: 0 },
+            camera2: { ...this.status.cameras.camera2, frameAvailable: false, objects: [], detectionCount: 0 } },
+          spatial: { ...this.status.spatial, targets: [] } };
+        this.sourceEpoch++;
+        this.runState = 'paused';
+      } finally {
+        this.statusRevision++;
+        this.sourceBusy = false;
+      }
+      await this.refreshStatus();
     },
 
     async toggleRecording() {

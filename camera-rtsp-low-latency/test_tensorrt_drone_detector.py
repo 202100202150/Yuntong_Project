@@ -226,6 +226,28 @@ class DependencyAndErrorBoundaryTests(unittest.TestCase):
 
 
 class DecoderProtocolTests(unittest.TestCase):
+    def test_duplicate_drone_rows_keep_strongest_box_without_merging_distinct_targets(self) -> None:
+        output = np.zeros(OUTPUT_SHAPE, dtype=np.float32)
+        output[0, 0] = [10, 20, 110, 80, .5, 0]
+        output[0, 1] = [12, 21, 112, 81, .9, 0]
+        output[0, 2] = [200, 20, 300, 80, .8, 0]
+        output[0, 3] = [30, 20, 130, 80, .6, 0]
+        decoded = _decode_drone_output(
+            output,
+            frame_width=1280,
+            frame_height=1280,
+            scale=1.0,
+            pad_x=0.0,
+            pad_y=0.0,
+            confidence_threshold=.15,
+        )
+        self.assertEqual([bbox for bbox, _ in decoded], [
+            (12.0, 21.0, 112.0, 81.0),
+            (200.0, 20.0, 300.0, 80.0),
+            (30.0, 20.0, 130.0, 80.0),
+        ])
+        self.assertAlmostEqual(decoded[0][1], .9)
+
     def test_decode_restores_xyxy_from_model_input_to_original_frame(self) -> None:
         output = np.zeros(OUTPUT_SHAPE, dtype=np.float32)
         output[0, 0] = [150, 400, 250, 450, 0.9, 0]
@@ -243,6 +265,21 @@ class DecoderProtocolTests(unittest.TestCase):
         self.assertEqual(len(decoded), 1)
         self.assertEqual(decoded[0][0], (300.0, 240.0, 500.0, 340.0))
         self.assertAlmostEqual(decoded[0][1], 0.9, places=5)
+
+
+class LocalRecoveryTests(unittest.TestCase):
+    def test_recheck_restores_native_coordinates_and_rejects_crop_edges(self) -> None:
+        detector = TensorRTDroneDetector(Path("drone.onnx"), Path("work"))
+        image = np.zeros((2160, 3840, 3), dtype=np.uint8)
+        with patch.object(detector, "detect", return_value=[
+            ((0.0, 620.0, 120.0, 680.0), 0.99),
+            ((300.0, 620.0, 450.0, 680.0), 0.98),
+            ((740.0, 604.0, 900.0, 675.0), 0.60),
+        ]) as detect:
+            recovered = detector.recover_near(image, (1800.0, 1000.0, 1950.0, 1070.0))
+
+        self.assertEqual(detect.call_args.args[0].shape, (1280, 1600, 3))
+        self.assertEqual(recovered, [((1815.0, 999.0, 1975.0, 1070.0), 0.60)])
 
 
 class _FakeCudaRuntime:

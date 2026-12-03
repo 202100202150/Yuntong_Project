@@ -179,6 +179,30 @@ class AprilGridGeometryTests(unittest.TestCase):
             self.assertEqual(AprilGridBoard(config).metadata()["markerBorderBits"], border_bits)
 
 
+@unittest.skipUnless(hasattr(cv2, "getPerspectiveTransform"), "requires full OpenCV")
+class AprilGridOuterBoundaryTests(unittest.TestCase):
+    def test_inner_black_contour_cannot_define_a_metric_tag_boundary(self):
+        image = np.full((600, 600), 255, np.uint8)
+        image[100:501, 100:501] = 0
+        outer = np.array([[100, 100], [500, 100], [500, 500], [100, 500]], np.float32)
+        inner = np.array([[130, 130], [470, 130], [470, 470], [130, 470]], np.float32)
+        self.assertGreater(boards._tag_border_contrast(image, outer, 2), 200)
+        self.assertLess(boards._tag_border_contrast(image, inner, 2), 1)
+
+    @unittest.skipUnless(ARUCO_AVAILABLE, "requires AprilTag detection")
+    def test_detection_keeps_native_outer_corners_of_two_bit_border(self):
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        image = np.full((300, 300), 255, np.uint8)
+        image[70:230, 70:230] = np.rot90(
+            cv2.aruco.generateImageMarker(dictionary, 30, 160, borderBits=2), 2,
+        )
+        detections = AprilGridBoard(board_config()).detect(image)
+        self.assertEqual(set(detections), {30})
+        corners = detections[30]
+        self.assertLess(np.max(np.abs(corners.min(axis=0) - [70, 70])), 1)
+        self.assertLess(np.max(np.abs(corners.max(axis=0) - [229, 229])), 1)
+
+
 @unittest.skipUnless(ARUCO_AVAILABLE, "reference image requires full OpenCV with aruco/AprilTag")
 class AprilGridReferencePhotoTests(unittest.TestCase):
     def test_user_board_decodes_all_36_tags_with_expected_printed_layout(self):

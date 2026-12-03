@@ -208,7 +208,7 @@ test('snapshots confirm complete files, register downloadable media and protect 
  const partial=path.join(path.dirname(filename),'camera1_snapshot_partial.png');fs.writeFileSync(partial,png.subarray(0,16));
  assert.equal(await confirmSnapshot(partial,[path.dirname(filename)],0),null);
  const outside=path.join(f.dir,'outside.png');fs.writeFileSync(outside,png);assert.equal(await confirmSnapshot(outside,[path.dirname(filename)],0),null);
- noFrames=true;const failed=await f.call('/snapshots','POST');assert.equal(failed.status,503);assert.equal(failed.value.results.length,2);assert.match(failed.value.error,/C1：no frame；C2：no frame/);
+ noFrames=true;const failed=await f.call('/snapshots','POST');assert.equal(failed.status,503);assert.equal(failed.value.results.length,2);assert.match(failed.value.error,/Camera1：no frame；Camera2：no frame/);
 });
 
 test('model validation and clip export fail truthfully when required tools are unavailable',async t=>{

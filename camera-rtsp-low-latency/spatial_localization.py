@@ -466,6 +466,9 @@ def triangulate_correspondences(
         direction = np.column_stack((norm, np.ones(len(norm)))) @ rotation.T
         rays.append(direction / np.linalg.norm(direction, axis=1)[:, None])
     reprojection_error = np.maximum(*errors)
+    finite_errors = reprojection_error[np.isfinite(reprojection_error)]
+    if len(finite_errors):
+        stats['minCandidateReprojectionErrorPx'] = float(np.min(finite_errors))
     angles = np.degrees(
         np.arccos(np.clip(np.sum(rays[0] * rays[1], axis=1), -1, 1))
     )
@@ -724,6 +727,7 @@ class SpatialLocalizer:
             geometryPairs=len(valid),
             acceptedPairs=len(matches),
             maxReprojectionErrorPx=max_reprojection,
+            minCandidateReprojectionErrorPx=stats.get('minCandidateReprojectionErrorPx'),
             streamOrder=(
                 "reversed" if self.stream_order is True else
                 "configured" if self.stream_order is False else "unverified"
@@ -732,7 +736,11 @@ class SpatialLocalizer:
         if not matches:
             payload.update(
                 state="no_valid_matches",
-                message="当前两路画面未得到可靠的无人机配对，等待下一组画面。",
+                message=(
+                    "两路均已识别目标，但几何误差超过阈值，请检查同一坐标系的双目外参。"
+                    if stats.get('minCandidateReprojectionErrorPx', 0) > max_reprojection
+                    else "两路已识别目标，等待通过正深度、距离和唯一配对校验的定位。"
+                ),
             )
             return payload
 

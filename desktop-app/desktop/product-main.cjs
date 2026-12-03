@@ -25,7 +25,9 @@ if (!ownsLock) app.quit();
 
 function configureRuntime() {
   const runtimeRoot = app.isPackaged ? path.join(process.resourcesPath, 'runtime') : developmentRoot;
-  const dataDirectory = process.env.YUNTONG_DATA_DIR || path.join(app.getPath('userData'), 'data');
+  const dataDirectory = process.env.YUNTONG_DATA_DIR || (app.isPackaged
+    ? path.join(path.dirname(process.execPath), 'data')
+    : path.join(developmentRoot, 'work', 'data'));
   const configFile = path.join(app.getPath('userData'), 'runtime-config.json');
   const allowed = ['YUNTONG_CAMERA_PYTHON', 'YUNTONG_CAMERA_PROJECT_DIR', 'YUNTONG_DRONE_MODEL', 'YUNTONG_CALIBRATION_PYTHON', 'YUNTONG_MODEL_PYTHON', 'YUNTONG_FFMPEG', 'YUNTONG_FFPROBE'];
   if (fs.existsSync(configFile)) {
@@ -40,6 +42,13 @@ function configureRuntime() {
   process.env.YUNTONG_ROOT ||= path.join(runtimeRoot, 'desktop-app');
   process.env.NODE_ENV = 'production';
   process.env.YUNTONG_CAMERA_PROJECT_DIR ||= path.join(runtimeRoot, 'camera-rtsp-low-latency');
+  process.env.YUNTONG_CAMERA_PYTHON ||= path.join(runtimeRoot, 'python-gpu', '.venv', 'Scripts', 'python.exe');
+  process.env.YUNTONG_CALIBRATION_PYTHON ||= process.env.YUNTONG_CAMERA_PYTHON;
+  process.env.YUNTONG_MODEL_PYTHON ||= process.env.YUNTONG_CAMERA_PYTHON;
+  for (const [key, name] of [['YUNTONG_FFMPEG', 'ffmpeg.exe'], ['YUNTONG_FFPROBE', 'ffprobe.exe']]) {
+    const executable = path.join(runtimeRoot, 'tools', 'ffmpeg', name);
+    if (fs.existsSync(executable)) process.env[key] ||= executable;
+  }
   process.env.YUNTONG_TENSORRT_CACHE ||= path.join(dataDirectory, 'tensorrt');
   return { runtimeRoot, dataDirectory };
 }
@@ -150,6 +159,19 @@ function registerWindowControls() {
     return target;
   };
   ipcMain.handle('yuntong:window-state', event => windowState(senderWindow(event)));
+  ipcMain.handle('yuntong:select-video', async (event, cameraId) => {
+    const target = senderWindow(event);
+    if (!['camera1', 'camera2'].includes(cameraId)) throw new Error('未知视频通道');
+    const selected = await dialog.showOpenDialog(target, {
+      title: '为 ' + (cameraId === 'camera1' ? 'Camera1' : 'Camera2') + ' 选择视频',
+      properties: ['openFile'],
+      filters: [{ name: '视频文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'm4v', 'ts', 'mts', 'm2ts', 'webm'] }],
+    });
+    if (selected.canceled || !selected.filePaths.length) return null;
+    const filename = selected.filePaths[0];
+    if (!path.isAbsolute(filename) || !fs.statSync(filename).isFile()) throw new Error('请选择有效的视频文件');
+    return { path: filename, name: path.basename(filename) };
+  });
   ipcMain.handle('yuntong:window-minimize', event => {
     const target = senderWindow(event); target.minimize(); return windowState(target);
   });

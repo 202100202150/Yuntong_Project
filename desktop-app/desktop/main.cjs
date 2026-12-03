@@ -104,7 +104,7 @@ function resolveCameraProject() {
   const configuredPython = process.env.YUNTONG_CAMERA_PYTHON?.trim();
   const pythonPath = configuredPython
     ? path.resolve(configuredPython)
-    : path.join(softwareRootPath, 'work', 'gpu-runtime', '.venv', 'Scripts', 'python.exe');
+    : path.join(softwareRootPath, '..', 'python-gpu', '.venv', 'Scripts', 'python.exe');
   const scriptPath = path.join(projectPath, 'camera_bridge.py');
   // The Python sidecar needs a real file. electron-builder copies the model
   // into resources/models for packaged builds.

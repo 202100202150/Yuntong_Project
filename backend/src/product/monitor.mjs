@@ -33,7 +33,16 @@ export function validateSceneConfig(value, knownIds) {
     }
     cameraDirections[id] = result;
   }
-  return { version: 1, registered: value.registered, origin: point(value.origin, '场景原点'), yawDeg: number(value.yawDeg, '场景朝向', -360, 360), scale: number(value.scale, '场景缩放', 0.000001, 1_000_000), cameraDirections, cameraPositions };
+  let stereoProjection;
+  if (value.stereoProjection !== undefined) {
+    const projection = value.stereoProjection;
+    if (!isObject(projection) || typeof projection.enabled !== 'boolean') throw fault(400, '双目楼顶投影参数无效');
+    const camera1Anchor = point(projection.camera1Anchor, 'Camera1 楼顶光学中心');
+    const camera2Anchor = point(projection.camera2Anchor, 'Camera2 楼顶光学中心');
+    if (Math.hypot(camera1Anchor.x - camera2Anchor.x, camera1Anchor.z - camera2Anchor.z) <= 0.000001) throw fault(400, '两相机楼顶锚点须具有非零水平间距');
+    stereoProjection = { enabled: projection.enabled, camera1Anchor, camera2Anchor };
+  }
+  return { version: 1, registered: value.registered, origin: point(value.origin, '场景原点'), yawDeg: number(value.yawDeg, '场景朝向', -360, 360), scale: number(value.scale, '场景缩放', 0.000001, 1_000_000), cameraDirections, cameraPositions, ...(stereoProjection ? { stereoProjection } : {}) };
 }
 
 function validateDevice(body, old = {}) {
@@ -69,7 +78,7 @@ export function createMonitorService(store, config, bridge, options = {}) {
       sequence: raw.sequence || 0, previewFps: raw.previewFps || 0, lastFrameAt: raw.lastFrameAt || null,
       detectionCount: isStereo ? raw.detectionCount || 0 : 0, objects: isStereo ? raw.objects || [] : [], recordingState: isStereo ? raw.recordingState || 'idle' : 'idle' }
       : { state: 'stopped', error: '', width: 0, height: 0, frameAvailable: false, sequence: 0, previewFps: 0, lastFrameAt: null, detectionCount: 0, objects: [], recordingState: 'idle' };
-    return { ...safe, protocol: safe.protocol || 'rtsp', path: safe.path || '', code: 'C' + device.id.replace(/^camera/, ''), passwordConfigured: Boolean(password), isStereo, runtime };
+    return { ...safe, protocol: safe.protocol || 'rtsp', path: safe.path || '', code: 'Camera' + device.id.replace(/^camera/, ''), passwordConfigured: Boolean(password), isStereo, runtime };
   };
   const list = async () => { const live = await bridge.status(); return allDevices().map(device => publicDevice(device, live)); };
   router.get('/monitor/devices', permission('monitor'), asyncRoute(async (_req, res) => res.json({ devices: await list() })));
@@ -96,7 +105,7 @@ export function createMonitorService(store, config, bridge, options = {}) {
   }));
   router.delete('/monitor/devices/:id', permission('devices'), asyncRoute(async (req, res) => {
     const device = find(req.params.id);
-    if (STEREO_IDS.has(device.id)) throw fault(409, 'C1 和 C2 是双目定位固定通道，不能删除，可编辑其连接配置');
+    if (STEREO_IDS.has(device.id)) throw fault(409, 'Camera1 和 Camera2 是双目定位固定通道，不能删除，可编辑其连接配置');
     store.transaction(() => {
       store.set('monitorDevices', extras().filter(item => item.id !== device.id));
       const current = scene(); delete current.cameraDirections?.[device.id]; delete current.cameraPositions?.[device.id]; store.set('monitorSceneConfig', current);
@@ -151,7 +160,7 @@ export function createMonitorService(store, config, bridge, options = {}) {
   router.put('/monitor/scene-config', permission('devices'), (req, res, next) => {
     try {
       const value = validateSceneConfig(req.body?.config ?? req.body, new Set(allDevices().map(device => device.id)));
-      store.set('monitorSceneConfig', value); store.audit(req.user.username, '更新模型空间配准', { registered: value.registered });
+      store.set('monitorSceneConfig', value); store.audit(req.user.username, '更新模型空间配准', { registered: value.registered, ...(value.stereoProjection ? { stereoProjection: value.stereoProjection.enabled } : {}) });
       res.json({ config: value });
     } catch (error) { next(error); }
   });

@@ -16,6 +16,7 @@ work/*
 
 models/*.pt
 models/*.onnx
+!models/drone.onnx
 models/*.sha256.txt
 !models/.gitkeep
 !models/MODEL_CARD_TEMPLATE.md

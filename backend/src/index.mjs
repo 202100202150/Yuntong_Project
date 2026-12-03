@@ -20,10 +20,11 @@ import { createConfiguration } from './product/config.mjs';
 import { createCalibrationService } from './product/calibration.mjs';
 import { createLocalSpatialRouter } from './product/spatial.mjs';
 import { createMonitorService } from './product/monitor.mjs';
+import { createVideoSourceService } from './product/video-source.mjs';
 
 export async function startBackend(options={}) {
  const shouldStart=options.startBridge??options.startCamera??true;
- const dataDirectory=path.resolve(options.dataDirectory||process.env.YUNTONG_DATA_DIR||path.join(import.meta.dirname,'../data'));
+ const dataDirectory=path.resolve(options.dataDirectory||process.env.YUNTONG_DATA_DIR||path.join(import.meta.dirname,'../../work/data'));
  const staticDirectory=path.resolve(options.staticDirectory||process.env.YUNTONG_STATIC_DIR||path.join(import.meta.dirname,'../../frontend/dist'));
  const store=openProductDatabase(dataDirectory);
  const app=express(); app.disable('x-powered-by');
@@ -44,22 +45,27 @@ export async function startBackend(options={}) {
  app.use('/api/auth',auth.router);
  app.use('/api',auth.requireSession);
  const runtimeBridge=options.bridge||{request:(url,args={})=>requestCameraBridge(url,{...args,ensureStarted:args.ensureStarted??shouldStart}),start:startCameraBridge,stop:stopCameraBridge,configure:configureCameraBridge,restart:restartCameraBridge};
- let cachedStatus=null,lastStatus=0,inflight=null;
+ let cachedStatus=null,lastStatus=0,inflight=null,statusEpoch=0;
+ const invalidateStatus=()=>{cachedStatus=null;lastStatus=0;inflight=null;statusEpoch++;};
  const status=async()=>{
-  if(cachedStatus&&Date.now()-lastStatus<800)return cachedStatus;
+  if(cachedStatus&&Date.now()-lastStatus<(cachedStatus.detecting?80:800))return cachedStatus;
   if(inflight)return inflight;
-  inflight=(async()=>{
-    try {const result=await runtimeBridge.request('/v1/status');cachedStatus=normalizeStatus(result.data);}
-    catch {cachedStatus=normalizeStatus({});cachedStatus.serviceState='error';cachedStatus.error='摄像机服务未连接，请检查设备配置与本地运行环境';cachedStatus.spatial={...cachedStatus.spatial,cameras:{},state:'error',message:cachedStatus.error};for(const camera of Object.values(cachedStatus.cameras)){camera.state='error';camera.frameAvailable=false;}}
-    lastStatus=Date.now();return cachedStatus;
-  })().finally(()=>{inflight=null;});
-  return inflight;
+  const epoch=statusEpoch;
+  const operation=(async()=>{
+    let next;
+    try {const result=await runtimeBridge.request('/v1/status');next=normalizeStatus(result.data);}
+    catch {next=normalizeStatus({source:{...config.videoInput(),state:'error',error:'视频服务未连接，请检查本地运行环境'}});next.serviceState='error';next.error='摄像机服务未连接，请检查设备配置与本地运行环境';next.spatial={...next.spatial,cameras:{},state:'error',message:next.error};for(const camera of Object.values(next.cameras)){camera.state='error';camera.frameAvailable=false;}}
+    if(epoch!==statusEpoch)return status();
+    cachedStatus=next;lastStatus=Date.now();return next;
+  })().finally(()=>{if(inflight===operation)inflight=null;});
+  inflight=operation;return operation;
  };
  const config=createConfiguration(store,{...runtimeBridge,status});
  const media=createMediaService(store,config.roots);
- const calibration=createCalibrationService(store,config,runtimeBridge);
- const localSpatial=createLocalSpatialRouter(store,config,runtimeBridge);
+ const localSpatial=createLocalSpatialRouter(store,config,runtimeBridge,invalidateStatus);
+ const calibration=createCalibrationService(store,config,runtimeBridge,localSpatial.save);
  const monitor=createMonitorService(store,config,{...runtimeBridge,status},options.monitorOptions);
+ const videoSource=createVideoSourceService(store,config,runtimeBridge,invalidateStatus,options.videoSourceOptions);
  app.get('/api/status',permission('monitor'),asyncRoute(async(_req,res)=>res.json(await status())));
  app.use('/api',config.router);
  app.use('/api/users',createUsersRouter(store));
@@ -68,6 +74,7 @@ export async function startBackend(options={}) {
  app.use('/api',calibration.router);
  app.use('/api',localSpatial.router);
  app.use('/api',monitor.router);
+ app.use('/api',videoSource.router);
  app.get('/api/overview',permission('monitor'),asyncRoute(async(_req,res)=>{
   const live=await status(),today=new Date();today.setHours(0,0,0,0);
   const rows=store.db.prepare('SELECT * FROM events ORDER BY started_at DESC LIMIT 5').all();

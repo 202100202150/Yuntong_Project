@@ -20,6 +20,7 @@ import ctypes
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -499,7 +500,24 @@ def _decode_drone_output(
         y2 = max(0.0, min(float(frame_height), (float(bottom) - pad_y) / scale))
         if x2 - x1 >= 1.0 and y2 - y1 >= 1.0:
             boxes.append(((x1, y1, x2, y2), float(confidence)))
-    return boxes
+    # End-to-end rows can still contain the same drone more than once. Keep
+    # the strongest box so duplicate hypotheses cannot make stereo ambiguous.
+    unique = []
+    for bbox, score in sorted(boxes, key=lambda item: item[1], reverse=True):
+        area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+        duplicate = False
+        for accepted, _ in unique:
+            overlap = (
+                max(0.0, min(bbox[2], accepted[2]) - max(bbox[0], accepted[0]))
+                * max(0.0, min(bbox[3], accepted[3]) - max(bbox[1], accepted[1]))
+            )
+            accepted_area = (accepted[2] - accepted[0]) * (accepted[3] - accepted[1])
+            if overlap / (area + accepted_area - overlap) > 0.7:
+                duplicate = True
+                break
+        if not duplicate:
+            unique.append((bbox, score))
+    return unique
 
 
 class TensorRTDroneDetector:
@@ -894,6 +912,33 @@ class TensorRTDroneDetector:
             raise TensorRTDetectorError(
                 "preprocessing_failed", "Frame preprocessing failed."
             ) from None
+
+    def recover_near(
+            self, image: np.ndarray, previous_box: tuple[float, float, float, float],
+    ) -> list[tuple[tuple[float, float, float, float], float]]:
+        """Recheck one native crop after a whole-frame miss, returning native pixels."""
+        frame_height, frame_width = image.shape[:2]
+        crop_width, crop_height = min(1600, frame_width), min(1280, frame_height)
+        if (crop_width, crop_height) == (frame_width, frame_height):
+            return []
+
+        left, top, right, bottom = previous_box
+        center_x, center_y = (left + right) / 2, (top + bottom) / 2
+        x = min(frame_width - crop_width, max(0, round(center_x - crop_width / 2)))
+        y = min(frame_height - crop_height, max(0, round(center_y - crop_height / 2)))
+        max_motion = max(80, 2 * max(right - left, bottom - top))
+        previous_area = max(1, (right - left) * (bottom - top))
+
+        candidates = []
+        crop = image[y:y + crop_height, x:x + crop_width]
+        for (x1, y1, x2, y2), score in self.detect(crop):
+            if min(x1, y1, crop_width - x2, crop_height - y2) < 4:
+                continue
+            motion = math.hypot(x + (x1 + x2) / 2 - center_x, y + (y1 + y2) / 2 - center_y)
+            area_ratio = (x2 - x1) * (y2 - y1) / previous_area
+            if motion <= max_motion and 0.25 < area_ratio < 4:
+                candidates.append(((x1 + x, y1 + y, x2 + x, y2 + y), score))
+        return [max(candidates, key=lambda item: item[1])] if candidates else []
 
     def diagnostics(self) -> dict[str, Any]:
         """Return path-free status suitable for the authenticated local API."""

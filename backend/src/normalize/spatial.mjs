@@ -30,7 +30,11 @@ export function normalizeSpatial(value) {
         x: item.x, y: item.y, z: item.z, rangeMeters: item.rangeMeters,
         azimuthDeg: numeric(item.azimuthDeg) ? item.azimuthDeg : Math.atan2(item.x, item.z) * 180 / Math.PI,
         elevationDeg: numeric(item.elevationDeg) ? item.elevationDeg : Math.atan2(item.y, Math.hypot(item.x, item.z)) * 180 / Math.PI,
-        trackingState: item.trackingState === 'held' ? 'held' : 'measured',
+        trackingState: ['held', 'predicted'].includes(item.trackingState) ? item.trackingState : 'measured',
+        measurementAgeMs: numeric(item.measurementAgeMs) ? Math.max(0, item.measurementAgeMs) : undefined,
+        positionStdMeters: numeric(item.positionStdMeters) ? Math.max(0, item.positionStdMeters) : undefined,
+        displayPosition: point(item.displayPosition) ?? undefined,
+        displayCompensated: item.displayCompensated === true,
         keypointCount: numeric(item.keypointCount) ? Math.max(0, Math.floor(item.keypointCount)) : 0,
         reprojectionErrorPx: item.reprojectionErrorPx, frameSkewMs: item.frameSkewMs, quality: 'calibrated',
       }];

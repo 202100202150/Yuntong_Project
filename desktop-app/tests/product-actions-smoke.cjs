@@ -106,7 +106,7 @@ async function run() {
     requireType:typeof require,
     processType:typeof process,
   }))()`);
-  assert.deepEqual(desktopApi.methods, ['close','maximize','minimize','onWindowState','platform','windowState']);
+  assert.deepEqual(desktopApi.methods, ['close','maximize','minimize','onWindowState','platform','selectVideo','windowState']);
   assert.equal(desktopApi.requireType, 'undefined');
   assert.equal(desktopApi.processType, 'undefined');
   assert.equal(desktopApi.state.pane, 'main');

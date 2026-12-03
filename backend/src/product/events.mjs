@@ -13,7 +13,7 @@ export function ingestTargets(store, status, time = Date.now()) {
   const created = [];
   if (!status.detecting || status.serviceState !== 'ready') return created;
   for (const target of status.spatial?.targets || []) {
-    if (target.trackingState === 'held') continue;
+    if (target.trackingState && target.trackingState !== 'measured') continue;
     const row = store.db.prepare('SELECT * FROM events WHERE track_id=? AND last_seen_at>? ORDER BY last_seen_at DESC LIMIT 1').get(target.id, time - 60_000);
     const previous = row ? JSON.parse(row.payload) : { trajectory: [] };
     const point = { time, x: target.x, y: target.y, z: target.z };

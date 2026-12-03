@@ -7,7 +7,7 @@
 4. 可将三维或视频区域弹出到独立窗口，每种区域最多一个。关闭主窗口时会关闭分离窗口并停止本应用启动的本地摄像机服务。
 
 数据目录
-应用数据存放于 %APPDATA%\YuntongAIRSPACE\data。
+安装版应用数据存放于 YuntongWorkbench.exe 同级的 data 文件夹；开发模式默认使用项目 work\data。YUNTONG_DATA_DIR 可覆盖此目录。
 运行路径配置文件为 %APPDATA%\YuntongAIRSPACE\runtime-config.json。
 升级前备份该数据目录。不要把测试数据库复制到运行目录。
 
@@ -29,6 +29,6 @@ YUNTONG_FFMPEG 和 YUNTONG_FFPROBE 用于录像时长探测及片段导出。
 Web 版使用浏览器全屏；桌面标题栏的最小化、最大化/还原和关闭对应真实系统窗口操作。
 
 部署边界
-本包不携带开发机器的摄像机密码、历史录像、数据库、CUDA/TensorRT 安装和 GPU 虚拟环境。
+本包不携带开发机器的摄像机密码、历史录像或数据库。当前安装包构建脚本会复制构建机器准备的 GPU Python 环境和 FFmpeg；Git 仓库本身不包含虚拟环境。目标机器仍须配置匹配的 GPU 驱动。
 实际视频流、检测吞吐、双目标定误差需要在目标硬件和真实场地联调验证。
 商业分发前需配置 Windows 代码签名和目标环境的安装部署方案。

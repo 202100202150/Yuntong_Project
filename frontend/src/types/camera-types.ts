@@ -1,5 +1,14 @@
 export type CameraId = 'camera1' | 'camera2';
 
+export interface CameraVideoSource {
+  mode: 'live' | 'video';
+  state: 'live' | 'ready' | 'playing' | 'paused' | 'ended' | 'error';
+  positionSeconds: number;
+  videos: Partial<Record<CameraId, string>>;
+  error: string;
+  generation?: string | number;
+}
+
 export interface SpatialPoint { x: number; y: number; z: number }
 export interface SpatialCameraPosition extends SpatialPoint {
   side?: 'left' | 'right' | 'center';
@@ -59,6 +68,13 @@ export interface SpatialConfig {
   [key: string]: unknown;
 }
 
+export interface SpatialConfigResponse {
+  config: SpatialConfig;
+  applied?: boolean;
+  message?: string;
+  configurationId?: string;
+}
+
 export interface SpatialTarget extends SpatialPoint {
   id: string;
   camera1Id: string;
@@ -69,7 +85,11 @@ export interface SpatialTarget extends SpatialPoint {
   rangeMeters: number;
   azimuthDeg: number;
   elevationDeg: number;
-  trackingState: 'measured' | 'held';
+  trackingState: 'measured' | 'predicted' | 'held';
+  measurementAgeMs?: number;
+  positionStdMeters?: number;
+  displayPosition?: SpatialPoint;
+  displayCompensated?: boolean;
   keypointCount: number;
   reprojectionErrorPx: number;
   frameSkewMs: number;
@@ -168,6 +188,7 @@ export interface CameraBridgeStatus {
   precision: string;
   previewProcessor: string;
   engineState: string;
+  source?: CameraVideoSource;
   matchingDiagnostics: CameraMatchingDiagnostics;
   spatial: SpatialStatus;
   cameras: Record<CameraId, CameraRuntimeStatus>;

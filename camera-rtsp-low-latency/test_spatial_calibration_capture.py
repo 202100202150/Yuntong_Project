@@ -46,7 +46,8 @@ class SpatialCaptureRuntimeTests(unittest.TestCase):
                                       pairs=1, interval=0.01, duration=1.0, max_skew_ms=100, skip_board_check=False)
             sources = [SimpleNamespace(key=key, stream=None) for key in ("camera1", "camera2")]
             with patch("camera_low_latency.StreamWorker", FakeReader), patch("camera_low_latency.parse_args", return_value=SimpleNamespace()), patch("camera_low_latency.build_sources_and_outputs", return_value=(sources, {})), patch("spatial_calibration.board_detection_available", return_value=False), patch.dict("os.environ", {"CAMERA1_PASSWORD": "test-only", "CAMERA2_PASSWORD": "test-only"}), redirect_stdout(io.StringIO()) as messages:
-                self.assertEqual(calibration.capture(args), 0)
+                result = calibration.capture(args)
+                self.assertEqual(result, 0, messages.getvalue())
             self.assertIn("RAW PAIRS", messages.getvalue())
             for camera in ("camera1", "camera2"):
                 image = cv2.imread(str(output / camera / "0001.png"))

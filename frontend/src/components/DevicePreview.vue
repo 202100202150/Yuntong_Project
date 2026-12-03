@@ -1,4 +1,4 @@
-<template><div class="device-preview"><img v-if="freshFrame" :src="url" @error="previewError=true" :alt="cameraName(cameraId)+' 实时画面'"/><ProductEmpty v-else icon="video" :title="streaming?(unavailable?'预览暂不可用':'正在获取画面'):'设备未连接'" :description="streaming?(unavailable?'未收到最新视频帧，正在重试':'等待最新视频帧'):'设备接入后将在此显示实时画面'"/><span class="preview-label">{{cameraName(cameraId)}} · {{label?.replace(/^C[12]\s*/,'')||'摄像机'}}</span><span v-if="freshFrame" class="preview-live"><i/>实时画面</span></div></template>
+<template><div class="device-preview"><img v-if="freshFrame" :src="url" @error="previewError=true" :alt="cameraName(cameraId)+' 实时画面'"/><ProductEmpty v-else icon="video" :title="streaming?(unavailable?'预览暂不可用':'正在获取画面'):'设备未连接'" :description="streaming?(unavailable?'未收到最新视频帧，正在重试':'等待最新视频帧'):'设备接入后将在此显示实时画面'"/><span class="preview-label">{{cameraName(cameraId)}} · {{label?.replace(/^(?:Camera|C)\d+\s*/i,'')||'摄像机'}}</span><span v-if="freshFrame" class="preview-live"><i/>实时画面</span></div></template>
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref,watch} from 'vue';
 import {useCameraStore} from '@/stores/camera';

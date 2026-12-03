@@ -50,7 +50,7 @@ export function createSnapshotsRouter({request=requestCameraBridge,roots=()=>[],
         }catch{return{cameraId,saved:false,queued:false,error:'抓拍文件已写入，但媒体索引登记失败，请检查存储服务'};}
       }));
       const status=results.some(item=>item.saved)?200:results.some(item=>item.queued)?202:503;
-      const error=status===503?results.map(item=>(item.cameraId==='camera1'?'C1':'C2')+'：'+item.error).join('；'):undefined;
+      const error=status===503?results.map(item=>(item.cameraId==='camera1'?'Camera1':'Camera2')+'：'+item.error).join('；'):undefined;
       res.status(status).json({results,...(error?{error}:{})});
     }catch(error){res.status(503).json({error:error.message});}
   });

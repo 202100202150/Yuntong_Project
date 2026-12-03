@@ -1,6 +1,6 @@
 {
   "name": "yuntong-detection-workbench",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "云瞳 AIRSPACE 低空监测与事件管理平台",
   "author": "云瞳",
   "private": true,

@@ -15,6 +15,11 @@ desktop-app/desktop/public/ort/
 # Python 虚拟环境与缓存
 # =========================================
 .venv/
+.venv*/
+venv/
+.conda/
+site-packages/
+pyvenv.cfg
 desktop-app/work/gpu-runtime/.venv/
 __pycache__/
 *.pyc
@@ -49,10 +54,11 @@ frontend/.env
 # =========================================
 # 大型 AI 模型与 TensorRT 缓存
 # =========================================
-# 不传 ONNX 模型本身
+# 仅保留当前检测模型，其余 ONNX 由本地管理
 desktop-app/models/*.onnx
 desktop-app/desktop-dist/models/*.onnx
 *.onnx
+!desktop-app/models/drone.onnx
 
 # 不传 TensorRT 本地生成的引擎缓存
 desktop-app/work/tensorrt/
@@ -73,6 +79,8 @@ camera2/
 !frontend/src/assets/**/*.png
 !frontend/src/assets/**/*.jpg
 !frontend/src/assets/**/*.svg
+!desktop-app/desktop/assets/**/*.png
+!desktop-app/desktop/assets/**/*.jpg
 
 # =========================================
 # 操作系统与 IDE
@@ -90,6 +98,8 @@ Thumbs.db
 # 本地工作目录和独立移交项目
 /work/
 /desktop-app/work/
+/python-gpu/
+/tools/ffmpeg/*.exe
 /cudart64_12.dll
 /云瞳AIRSPACE_UAVGuard_AI开发移交_2026-09-04/
 

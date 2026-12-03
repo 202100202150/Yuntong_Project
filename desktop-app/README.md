@@ -15,7 +15,7 @@ npm --prefix desktop-app run desktop:run
 
 `desktop:run` 先构建共用 Vue 页面，再打开 Electron。窗口内页面和 API 都来自仅监听 `127.0.0.1` 的随机端口。首次使用需要创建管理员，没有硬编码通用密码。
 
-账号、事件和设置保存在 `%APPDATA%/YuntongAIRSPACE/data`。Web 和桌面版默认拥有独立数据库；不要同时运行两个实例占用同一组摄像机。
+开发模式的账号、事件和设置默认保存在项目 `work/data`；安装版保存在 EXE 同级的 `data`。可通过 `YUNTONG_DATA_DIR` 覆盖。Web 和桌面版默认拥有独立数据库；不要同时运行两个实例占用同一组摄像机。
 
 自动化验收或独立运行配置可通过绝对路径环境变量 `YUNTONG_PROFILE_DIR` 使用单独的登录、缓存和数据库目录；未设置时仍使用上述默认目录。验收不得指向用户现有数据目录。
 
@@ -41,7 +41,7 @@ npm --prefix desktop-app run desktop:dist
 
 `desktop:pack` 生成目录版，`desktop:dist` 生成 NSIS 安装包。构建会重新编译共享 Vue 前端，完整复制前端产物（包括本地三维模型及其加载器资源）、后端源码与生产依赖，以及 Python 摄像机源码。存在 `desktop-app/models/drone.onnx` 时会一起复制；不存在时需在部署机器配置模型路径。
 
-不会打包本机摄像机密码、数据库、录像、GPU 虚拟环境和 CUDA/TensorRT 安装。GPU 驱动、Python 依赖与硬件仍须在目标机器部署。正式分发还需配置 Windows 签名证书。
+仓库不上传虚拟环境。当前打包脚本要求在构建机器准备项目根目录的 `python-gpu/.venv`，以及 `tools/ffmpeg/ffmpeg.exe` 和 `ffprobe.exe`，并会将这套本机构建环境复制进安装包。不会复制摄像机密码、数据库和录像；驱动仍须在目标机器配置。正式分发还需配置 Windows 签名证书。详细前置条件见仓库根目录 README。
 
 ## 保留旧桌面入口
 

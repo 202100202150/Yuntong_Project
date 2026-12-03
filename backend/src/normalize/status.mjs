@@ -1,4 +1,5 @@
 import { normalizeSpatial } from './spatial.mjs';
+import { normalizeVideoSource } from '../product/video-source-state.mjs';
 
 const cameraIds = new Set(['camera1', 'camera2']);
 
@@ -193,6 +194,7 @@ export function normalizeStatus(payload) {
 
   return {
     serviceState: inferenceFailed ? 'error' : 'ready',
+    source: normalizeVideoSource(payload?.source),
     error: inferenceFailed
       ? (detectionError || `TensorRT 推理状态异常（${normalizedEngineState || detectionModelState}）。`)
       : '',

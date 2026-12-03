@@ -17,7 +17,7 @@ const accountOpen=ref(false),loggingOut=ref(false),accountElement=ref<HTMLElemen
 const online=computed(()=>monitor.devices.filter(d=>d.runtime?.state==='streaming'&&d.runtime?.frameAvailable).length);
 const paneTitle=computed(()=>route.query.pane==='scene'?'三维态势':route.query.pane==='video'?'视频监控':'实时监控');
 let stopped=false,statusTimer:ReturnType<typeof setTimeout>|undefined,deviceTimer:ReturnType<typeof setTimeout>|undefined,clockTimer:ReturnType<typeof setInterval>|undefined;
-async function statusPoll(){if(stopped)return;await camera.refreshStatus();if(!stopped)statusTimer=setTimeout(statusPoll,camera.status.detecting?400:2000)}
+async function statusPoll(){if(stopped)return;await camera.refreshStatus();if(!stopped)statusTimer=setTimeout(statusPoll,camera.status.detecting?120:2000)}
 async function devicesPoll(){if(stopped)return;await monitor.refresh();if(!stopped)deviceTimer=setTimeout(devicesPoll,2000)}
 function closeOutside(event:PointerEvent){if(!accountElement.value?.contains(event.target as Node))accountOpen.value=false}
 async function logout(){if(loggingOut.value)return;loggingOut.value=true;try{await auth.logout();await router.replace('/login')}catch(error){camera.toast((error as Error).message,'error')}finally{loggingOut.value=false}}

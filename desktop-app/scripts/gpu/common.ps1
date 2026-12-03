@@ -23,8 +23,7 @@ function Get-YuntongGpuLayout {
                 $CameraProjectRoot = $monorepoCameraRoot
             }
             else {
-                $documents = [Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments)
-                $CameraProjectRoot = Join-Path $documents 'ChatGPT\yuntong\camera-rtsp-low-latency'
+                throw "Camera source was not found in this application project: $monorepoCameraRoot"
             }
         }
     }

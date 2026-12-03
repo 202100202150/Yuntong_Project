@@ -28,7 +28,7 @@ from spatial_calibration_boards import aprilgrid_detection_available, load_tag_b
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = PROJECT_ROOT / "work" / "spatial-calibration"
 DEFAULT_CONFIG = Path(__file__).with_name("spatial-config.json")
-FULL_OPENCV_PYTHON = Path("E:/python/python.exe")
+FULL_OPENCV_PYTHON = Path(sys.executable)
 DEFAULT_TAG_BOARD = Path(__file__).with_name("aprilgrid-6x6.json")
 
 
@@ -44,7 +44,7 @@ def ensure_calibration_runtime(board_type: str = "chessboard") -> None:
     if missing or not board_detection_available(board_type):
         raise ValueError(
             "this OpenCV runtime lacks offline calibration/board-detection modules. "
-            f"Keep the CUDA environment unchanged; run calibrate with the verified full OpenCV interpreter: {FULL_OPENCV_PYTHON}"
+            f"Repair the application's bundled OpenCV runtime: {FULL_OPENCV_PYTHON}"
         )
 
 
@@ -241,7 +241,7 @@ def rotation_aligning_vectors(source: np.ndarray, target: np.ndarray) -> np.ndar
 
 
 def export_config(result: dict[str, Any], base_config: dict[str, Any]) -> dict[str, Any]:
-    """Preserve measured C1/C2; align the calibrated pair to that baseline.
+    """Preserve measured Camera1/Camera2; align the calibrated pair to that baseline.
 
     The length of T is anchored explicitly to the measured optical baseline.
     A common rotation aligns its direction; the relative stereo rotation is
@@ -473,7 +473,7 @@ def capture(args: argparse.Namespace) -> int:
     records = []
     last_sequences = (-1, -1)
     started = time.monotonic()
-    last_saved = started - args.interval
+    last_saved = -float("inf")
     print(f"Board type: {board_type}. Hold still for each capture, then vary position, tilt and coverage.")
     print(f"Keep at least {board.config['minCommonTags']} common AprilGrid tags over multiple rows/columns visible in BOTH cameras." if board else "Keep the entire chessboard visible in BOTH cameras.")
     print("Paired receive times limit network arrival skew only; they do not prove synchronized exposure.")

@@ -1,0 +1,37 @@
+{
+  "format": "yuntong-camera-extrinsics-v1",
+  "camera_id": "camera2",
+  "source_camera": "r",
+  "coordinate_unit": "m",
+  "common_frame": "Air3S_20261202_ENU",
+  "rotationCameraToBoard": [
+    [
+      0.9826695207309414,
+      -0.0735370138772847,
+      -0.17015557768240888
+    ],
+    [
+      0.18416530892414265,
+      0.4916285938601943,
+      0.8511077867625955
+    ],
+    [
+      0.021065422267245705,
+      -0.8676944354374185,
+      0.4966514015842928
+    ]
+  ],
+  "translationCameraInBoard": [
+    15.655128339798429,
+    -19.6645363145232,
+    -9.976583006655403
+  ],
+  "baseline_m": 30.466239594877738,
+  "camera_axes": "OpenCV: x=image right, y=image down, z=forward",
+  "transform_convention": "X_ENU = rotationCameraToBoard @ X_camera + translationCameraInBoard; translation is the optical centre in ENU, not the world-to-camera t vector.",
+  "source_file": "Air3S_20261202_extrinsics.json",
+  "source_sha256": "c287d0400baf20d8684d55f4545964b619488471afc25f461ea5fcdba42ee090",
+  "flight_local_date": "2026-12-02",
+  "baseline_source": "Estimated from image pairs and ordinary aircraft GNSS. Project value 30 m is nominal only.",
+  "notes": "Format conversion only. Original calibration geometry retained. Session clock offset is metadata, not a live camera synchronization correction."
+}

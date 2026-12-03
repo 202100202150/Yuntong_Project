@@ -1,0 +1,21 @@
+{
+  "Origin": "Copied from an existing local FFmpeg build",
+  "Build": "N-128718-gb2b543c079-20261109",
+  "License": "GPL-3.0-or-later (bundled LICENSE.txt)",
+  "Tools": [
+    {
+      "Tool": "ffmpeg.exe",
+      "Version": "ffmpeg version N-128718-gb2b543c079-20261109 Copyright (c) 2000-2026 the FFmpeg developers",
+      "SHA256": "ADE7CB30A9DA7569CCE2A04519F42339B8824A20EC09EBCD26A5C34AE999F5E0",
+      "InstalledSHA256": "ADE7CB30A9DA7569CCE2A04519F42339B8824A20EC09EBCD26A5C34AE999F5E0",
+      "CopiesMatch": true
+    },
+    {
+      "Tool": "ffprobe.exe",
+      "Version": "ffprobe version N-128718-gb2b543c079-20261109 Copyright (c) 2007-2026 the FFmpeg developers",
+      "SHA256": "0F2F39CC6C67FE8E98DA14E5EADB820E4607995A14DA36C8D458B76B039CD1E5",
+      "InstalledSHA256": "0F2F39CC6C67FE8E98DA14E5EADB820E4607995A14DA36C8D458B76B039CD1E5",
+      "CopiesMatch": true
+    }
+  ]
+}

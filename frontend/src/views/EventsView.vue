@@ -67,7 +67,7 @@ function eventTick(index:number){if(!selected.value)return'—';return timeOnly(
 function evidenceBlockStyle(id:string){const item=videoFor(id);if(!item)return{};const range=Math.max(1,evidenceRange.value.end-evidenceRange.value.start);return{left:((item.startedAt-evidenceRange.value.start)/range*100)+'%',width:(Math.max(0,item.duration)*1000/range*100)+'%'}}
 function openPlayback(){const item=eventVideos.value[0];if(!item||!auth.can('playback'))return;const date=new Date(item.startedAt);const value=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');void router.push({path:'/playback',query:{date:value,id:item.id}})}
 
-function evidenceCameraLabel(id:string){const label=store.status.cameras[id as 'camera1'|'camera2'].label;return label&&label!==id?label.replace(/^C[12]\s*/,''):'摄像机 '+(id==='camera1'?'1':'2')}
+function evidenceCameraLabel(id:string){const label=store.status.cameras[id as 'camera1'|'camera2'].label;return label&&label!==id?label.replace(/^(?:Camera|C)\d+\s*/i,''):'摄像机 '+(id==='camera1'?'1':'2')}
 </script>
 <style scoped>
 .filter-switch button.active {

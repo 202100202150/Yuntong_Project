@@ -7,7 +7,7 @@ import { asyncRoute, fault } from './database.mjs';
 import { permission } from './auth.mjs';
 import { defaultSpatialConfig } from './spatial.mjs';
 
-export function createCalibrationService(store,configuration,bridge) {
+export function createCalibrationService(store,configuration,bridge,saveSpatialConfig) {
  const router=Router();router.use('/calibration',permission('devices'));
  const root=path.join(store.directory,'calibration');fs.mkdirSync(root,{recursive:true});
  const project=configuration.project;
@@ -80,12 +80,9 @@ export function createCalibrationService(store,configuration,bridge) {
  router.post('/calibration/apply',asyncRoute(async(req,res)=>{
   if(child)throw fault(409,'请等待标定任务结束');
   if(job?.type!=='solve'||job.status!=='succeeded'||!job.report?.passed||!job.config)throw fault(409,'没有可应用的标定结果');
-  const filename=path.join(store.directory,'spatial-config.json'),temporary=filename+'.tmp';
-  fs.writeFileSync(temporary,JSON.stringify(job.config,null,2));fs.renameSync(temporary,filename);
-  let applied=false;
-  try{await bridge.request('/v1/spatial/config',{method:'POST',body:{config:job.config},ensureStarted:false});applied=true;}catch{}
-  store.audit(req.user.username,'应用标定结果',{jobId:job.id});
-  res.json({config:job.config,applied,...(!applied?{message:'标定参数已保存，摄像机服务启动后生效'}:{})});
+  const result=await saveSpatialConfig(job.config);
+  store.audit(req.user.username,'应用标定结果',{jobId:job.id,applied:result.applied,configurationId:result.configurationId});
+  res.json(result);
  }));
  return {router,close:()=>{closed=true;if(child)child.kill();}};
 }
